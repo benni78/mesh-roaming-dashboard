@@ -208,6 +208,15 @@
   .rating-badge.good{color:#06200f;background:var(--chanutil-tx);}
   .rating-badge.fair{color:#2e1d03;background:var(--chanutil-other);}
   .rating-badge.bad{color:#300606;background:var(--chanutil-foreign);}
+  .scan-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0 0;border-bottom:1px solid var(--panel-border);}
+  .scan-tabs:empty{display:none;}
+  .scan-tab{font:inherit;font-size:12px;color:var(--text-secondary);background:transparent;border:1px solid transparent;
+    border-bottom:none;border-radius:8px 8px 0 0;padding:6px 12px;cursor:pointer;margin-bottom:-1px;}
+  .scan-tab:hover{color:var(--text-primary);}
+  .scan-tab.active{color:var(--text-primary);background:var(--bg-raised);border-color:var(--panel-border);}
+  .scan-tab small{color:var(--text-muted);margin-left:6px;font-family:var(--font-mono);font-size:10px;}
+  .scan-hidden-note{font-size:10.5px;color:var(--text-muted);margin:6px 0 0;}
+  .scan-hidden-note:empty{display:none;}
   .main-col{display:flex;flex-direction:column;gap:20px;min-width:0;}
   .scan-charts{display:flex;flex-direction:column;gap:18px;margin-top:10px;}
   .scan-chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);margin-bottom:4px;}
@@ -283,7 +292,9 @@
 
     <section class="panel scan-panel" id="scanPanel">
       <h2>Nachbarkanäle (WLAN-Scan)</h2>
-      <p class="hint" id="scanHint">WLAN-Umgebung aus dem Scan der Router – Spektrum, Anzahl der Netze und gemessene Auslastung je Kanal.</p>
+      <p class="hint" id="scanHint">Was jeder Router an seinem Standort empfängt – Spektrum, Anzahl der Netze und Auslastung des eigenen Kanals.</p>
+      <div class="scan-tabs" id="scanTabs" role="tablist"></div>
+      <div class="scan-hidden-note" id="scanHiddenNote"></div>
       <div class="scan-charts">
         <div class="scan-chart" id="scanChart2g"></div>
         <div class="scan-chart" id="scanChart5g"></div>
@@ -449,6 +460,18 @@
   var scanNotes = document.getElementById('scanNotes');
   var scanHint = document.getElementById('scanHint');
   var lastScan = null;   // "scan" aus /data.json (#13)
+  var scanTabs = document.getElementById('scanTabs');
+  var scanHiddenNote = document.getElementById('scanHiddenNote');
+  // Gewaehlte Registerkarte (Router) - pro Betrachter im Browser gemerkt (#16)
+  var scanActive = null;
+  try { scanActive = window.localStorage.getItem('meshRoaming.scanRouter'); } catch (e) {}
+  if (scanTabs) scanTabs.addEventListener('click', function(ev){
+    var btn = ev.target.closest ? ev.target.closest('[data-router]') : null;
+    if (!btn) return;
+    scanActive = btn.getAttribute('data-router');
+    try { window.localStorage.setItem('meshRoaming.scanRouter', scanActive); } catch (e) {}
+    renderScan();
+  });
   var utilHintEl = document.getElementById('utilHint');
 
   // ---- Konfiguration anwenden (einmalig beim Start, s. loadConfigAndStart) -
@@ -1405,21 +1428,20 @@
       }
     }));
 
-    // Gemessene Auslastung - nur, wenn ein AP sie meldet (BSS Load)
-    parts.push('<div class="scan-caption">Gemessene Auslastung je Kanal (von Access Points gemeldet, BSS Load)</div>');
-    if (!data.measured_channels) {
-      parts.push('<div class="scan-empty">Kein Access Point in diesem Band meldet seine Auslastung (BSS Load) – '+
-        'eine Auslastung in % lässt sich hier nicht messen. Die Anzahl der Netze oben ist der Anhaltspunkt.</div>');
+    // Auslastung: NUR die eigene Messung dieses Routers auf seinem Kanal (#16)
+    parts.push('<div class="scan-caption">Auslastung des eigenen Kanals (Messung dieses Routers, letzte 10 s) – keine Werte anderer Access Points</div>');
+    var own = data.own_util;
+    if (!own) {
+      parts.push('<div class="scan-empty">Dieser Router funkt in diesem Band nicht – keine eigene Messung.</div>');
     } else {
       parts.push(scanBars(rows, data, {
-        label: 'Gemessene Auslastung '+label, yMax: 100, ticks: [[0, '0'], [50, '50'], [100, '100%']], rec: false,
-        segs: function(r){ return r.measured_pct == null ? [] : [{ v:Math.max(r.measured_pct, 0.6), fill:'var(--scan-util)' }]; },
-        top: function(r){ return r.measured_pct == null ? '' : Math.round(r.measured_pct)+'%'; },
+        label: 'Eigene Messung '+label, yMax: 100, ticks: [[0, '0'], [50, '50'], [100, '100%']], rec: false,
+        segs: function(r){ return r.channel === own.channel ? [{ v:Math.max(own.pct, 0.6), fill:'var(--scan-util)' }] : []; },
+        top: function(r){ return r.channel === own.channel ? fmtPct(own.pct) : ''; },
         tip: function(r){
-          return ['Kanal '+r.channel+' ('+r.freq_mhz+' MHz)'+(r.dfs ? ' · DFS' : ''),
-            r.measured_pct == null ? 'Keine Messung: kein AP auf diesem Kanal meldet seine Auslastung'
-              : 'Auslastung '+fmtPct(r.measured_pct)+' (höchster gemeldeter Wert, durch alle Netze)']
-            .concat(scanNetList(r)).join('\n');
+          return 'Kanal '+r.channel+(r.channel === own.channel
+            ? ': eigener Kanal, belegt '+fmtPct(own.pct)+' (eigene Messung, letzte 10 s)'
+            : ': kein eigener Kanal – Werte anderer Access Points werden nicht gezeigt');
         }
       }));
     }
@@ -1429,38 +1451,57 @@
     el.style.maxWidth = Math.max(45, Math.round(W / (SCAN_LEFT + 25 * SCAN_STEP + 4) * 100)) + '%';
   }
 
+  // Eine Registerkarte je Router mit Scan-Daten (#16); Router ohne Scan-Daten
+  // werden ausgeblendet und im Hinweis genannt.
   function renderScan(){
     if (!scanChart2g) return;
     var s = lastScan;
-    if (!s || !s.enabled) {
-      scanChart2g.innerHTML = '<div class="scan-empty">WLAN-Scan ist ausgeschaltet (Grundeinstellungen → WLAN-Scan).</div>';
+    var clearAll = function(msg){
+      scanTabs.innerHTML = ''; scanHiddenNote.innerHTML = '';
+      scanChart2g.innerHTML = msg ? '<div class="scan-empty">'+msg+'</div>' : '';
+      scanChart2g.style.maxWidth = '';
       scanChart5g.innerHTML = ''; scanLegend.innerHTML = ''; scanNotes.innerHTML = '';
+    };
+    if (!s) { clearAll(''); return; }
+    if (!s.enabled) { clearAll('WLAN-Scan ist ausgeschaltet (Grundeinstellungen → WLAN-Scan).'); return; }
+    var list = s.routers || [];
+    scanHiddenNote.innerHTML = (s.hidden && s.hidden.length)
+      ? 'Ausgeblendet (keine Scan-Daten): '+s.hidden.map(escapeHtml).join(', ')+' – reine Access Points liefern nur mit '+
+        'Grundeinstellungen → WLAN-Scan → „Alle Interfaces“ Daten.' : '';
+    if (!list.length) {
+      var hint = scanHiddenNote.innerHTML;
+      clearAll('Noch keine Scan-Ergebnisse.');
+      scanHiddenNote.innerHTML = hint;
       return;
     }
-    if (!s.bands) {
-      scanChart2g.innerHTML = '<div class="scan-empty">Noch keine Scan-Ergebnisse'+(s.updated_at ? ' (letzter Scan '+scanAgo(s.updated_at)+' ohne Netze)' : '')+
-        '. Router ohne Client-Interface scannen nur, wenn unter Grundeinstellungen → WLAN-Scan „Alle Interfaces“ gewählt ist.</div>';
-      scanChart5g.innerHTML = ''; scanLegend.innerHTML = ''; scanNotes.innerHTML = '';
-      return;
-    }
-    var maxCount = Math.max((s.bands['2g'] || {}).max_channel_networks || 0, (s.bands['5g'] || {}).max_channel_networks || 0);
-    renderScanBand(scanChart2g, '2g', '2,4 GHz', s.bands['2g'], maxCount);
-    renderScanBand(scanChart5g, '5g', '5 GHz', s.bands['5g'], maxCount);
-    scanHint.textContent = 'WLAN-Umgebung aus dem Scan von '+(s.sources.join(', ') || '–')+
-      ' · letzter Scan '+scanAgo(s.updated_at)+' · alle '+s.interval_sec+' s.';
+    if (!list.some(function(r){ return r.id === scanActive; })) scanActive = list[0].id;
+    scanTabs.innerHTML = list.map(function(r){
+      var n = ((r.bands['2g'] || {}).network_count || 0) + ((r.bands['5g'] || {}).network_count || 0);
+      return '<button type="button" class="scan-tab'+(r.id === scanActive ? ' active' : '')+'" role="tab" '+
+        'aria-selected="'+(r.id === scanActive)+'" data-router="'+escapeHtml(r.id)+'">'+escapeHtml(r.name)+
+        '<small>'+n+' Netze</small></button>';
+    }).join('');
+    var cur = list.filter(function(r){ return r.id === scanActive; })[0];
+    var b2 = cur.bands['2g'] || {}, b5 = cur.bands['5g'] || {};
+    var maxCount = Math.max(b2.max_channel_networks || 0, b5.max_channel_networks || 0);
+    renderScanBand(scanChart2g, '2g', '2,4 GHz', cur.bands['2g'], maxCount);
+    renderScanBand(scanChart5g, '5g', '5 GHz', cur.bands['5g'], maxCount);
+    scanHint.textContent = 'Was '+cur.name+' an seinem Standort empfängt · letzter Scan '+scanAgo(cur.updated_at)+
+      ' · alle '+s.interval_sec+' s.';
     scanLegend.innerHTML =
       '<span class="util-legend-item"><span class="util-legend-swatch own"></span>Eigene Netze</span>'+
       '<span class="util-legend-item"><span class="util-legend-swatch foreign"></span>Fremde Netze</span>'+
-      '<span class="util-legend-item"><span class="util-legend-swatch util"></span>Gemessene Auslastung</span>';
+      '<span class="util-legend-item"><span class="util-legend-swatch util"></span>Auslastung eigener Kanal (eigene Messung)</span>';
     scanNotes.innerHTML =
+      '<b>Je Router</b>: Jede Registerkarte zeigt nur, was dieser Router an seinem Standort empfängt. '+
       '<b>Anzahl der Netze</b>: wie viele Netze den Kanal ganz oder teilweise belegen (ein 80-MHz-Netz zählt auf '+
-      'vier Kanälen), maßstäblich zur größten gefundenen Anzahl – keine Aussage über die Auslastung. '+
-      '<b>Gemessene Auslastung</b>: Viele Access Points melden in ihren Beacons, wie viel Prozent der Zeit ihr '+
-      'Kanal belegt war (BSS Load, durch alle Netze). Es gilt der höchste Wert; ohne Meldung gibt es keine '+
-      'Prozentangabe. <b>Spektrum</b>: jedes Netz als Fläche über seiner belegten Bandbreite, Höhe = '+
-      'Signalstärke; eigene Netze (★) kräftig in kühlen Farben, fremde blass in warmen. Fett = Kanal mit eigenen '+
-      'Netzen. <b>Empfehlung</b>: Kanal mit der geringsten Belegung durch fremde Netze (Anzahl und Signalstärke, '+
-      'bzw. BSS Load; 2,4 GHz: Kanal 1, 6 oder 11; 5 GHz: 80-MHz-Block, ohne DFS bevorzugt).';
+      'vier Kanälen), maßstäblich zur größten Anzahl dieses Routers – keine Aussage über die Auslastung. '+
+      '<b>Auslastung</b>: nur die eigene Messung des Routers auf dem Kanal, auf dem er funkt (wie unter '+
+      '„Kanalauslastung“); Werte anderer Access Points werden nicht angezeigt. <b>Spektrum</b>: jedes Netz als '+
+      'Fläche über seiner belegten Bandbreite, Höhe = Signalstärke; eigene Netze (★) kräftig in kühlen Farben, '+
+      'fremde blass in warmen. Fett = Kanal mit eigenen Netzen. <b>Empfehlung</b>: Kanal mit der geringsten '+
+      'Belegung durch fremde Netze an diesem Standort (Anzahl und Signalstärke; 2,4 GHz: Kanal 1, 6 oder 11; '+
+      '5 GHz: 80-MHz-Block, ohne DFS bevorzugt).';
   }
 
   function render(){
@@ -1549,7 +1590,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '2.2'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '2.3'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

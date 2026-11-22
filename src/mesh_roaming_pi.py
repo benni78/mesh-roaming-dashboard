@@ -53,7 +53,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "2.2"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
+__version__ = "2.3"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
 
 import errno
 import json
@@ -843,9 +843,12 @@ def scan_signal_weight(rssi):
     return min(1.0, max(0.05, (rssi + 95) / 45.0))
 
 
-def analyze_scan(nets, is_own):
+def analyze_scan(nets, is_own, use_bss_load=True):
     """Belegung je 20-MHz-Kanal und Band, aufgeteilt eigen/fremd -
-    gleiche Logik wie tools/WlanAnalyzer (Analysis/ChannelAnalysis.cs)."""
+    gleiche Logik wie tools/WlanAnalyzer (Analysis/ChannelAnalysis.cs).
+    use_bss_load=False: von anderen APs gemeldete Auslastung (BSS Load)
+    ignorieren - die Nachbarkanaele je Router zeigen nur die eigene Messung
+    des Routers (#16); die Empfehlung beruht dann auf Anzahl und Signal."""
     out = {}
     for band, channels in SCAN_CHANNELS.items():
         band_nets = [n for n in nets if band_for_freq(n["freq"]) == band]
@@ -870,7 +873,7 @@ def analyze_scan(nets, is_own):
                     foreign_w += w
                     foreign_cnt += 1
                     foreign_sta += n.get("sta_count") or 0
-                if n.get("util_pct") is not None and lo <= f <= hi:
+                if use_bss_load and n.get("util_pct") is not None and lo <= f <= hi:
                     measured = max(measured or 0.0, n["util_pct"])
             estimated = min(100.0, (own_w + foreign_w) * 20.0)
             # Geraeteanzahl nur, wenn ALLE beteiligten Netze sie melden - sonst
@@ -1018,11 +1021,10 @@ class MeshState:
         self.util_latest = {}   # rid -> ifname -> berechnetes Ergebnis oder None
         # WLAN-Scan (#13): bssid -> (zeitpunkt zuletzt gesehen, netz, rid);
         # nur im Arbeitsspeicher, Eintraege verfallen nach SCAN_MAX_AGE_SEC
-        self.scan_bss = {}
+        self.scan_bss = {}       # rid -> {bssid: (zuletzt gesehen, netz)} (#16: je Router)
         self.scan_own_aps = {}   # rid -> {bssid: ssid} der eigenen AP-Interfaces
         self.scan_at = {}        # rid -> zeitpunkt des letzten Scans
-        self._scan_cache_key = None
-        self._scan_cache = None
+        self._scan_cache = {}    # rid -> (schluessel, auswertung)
 
     @staticmethod
     def _flat_clients(router_result):
@@ -1517,25 +1519,32 @@ class MeshState:
             now = time.time()
             self.scan_at[rid] = now
             self.scan_own_aps[rid] = own_aps
+            bss = self.scan_bss.setdefault(rid, {})
             for n in nets:
                 seen = now - n.get("last_seen_ms", 0) / 1000.0
-                old = self.scan_bss.get(n["bssid"])
-                # je BSSID der juengste Eintrag; etwa gleich alt -> staerkeres Signal
-                if (old is None or seen > old[0] + 5
-                        or (abs(seen - old[0]) <= 5 and n["signal"] > old[1]["signal"])):
-                    self.scan_bss[n["bssid"]] = (seen, n, rid)
+                old = bss.get(n["bssid"])
+                if old is None or seen >= old[0]:
+                    bss[n["bssid"]] = (seen, n)
             cutoff = now - SCAN_MAX_AGE_SEC
-            for bssid in [b for b, v in self.scan_bss.items() if v[0] < cutoff]:
-                del self.scan_bss[bssid]
+            for bssid in [b for b, v in bss.items() if v[0] < cutoff]:
+                del bss[bssid]
+
+    def _own_channels(self, rid):
+        """Eigene Messung des Routers je Band (aus der Kanalauslastung):
+        band -> {"channel", "pct"} - der Kanal, auf dem er funkt."""
+        out = {}
+        for phy in sorted(self.util_latest.get(rid) or {}):
+            v = self.util_latest[rid][phy]
+            if v and v.get("band") and v.get("channel") and v.get("busy_pct") is not None:
+                out.setdefault(v["band"], {"channel": v["channel"], "pct": v["busy_pct"]})
+        return out
 
     def scan_snapshot(self):
-        """Auswertung des WLAN-Scans je Band (#13) fuer data.json/MQTT.
-        Zwischengespeichert, bis ein neuer Scan eintrifft."""
+        """WLAN-Scan je Router (#16) fuer data.json/MQTT: was jeder Router an
+        seinem Standort empfaengt. Die Auswertung je Router wird
+        zwischengespeichert, bis ein neuer Scan eintrifft; die eigene Messung
+        (Kanalauslastung) wird bei jedem Abruf frisch eingesetzt."""
         with self.lock:
-            key = (tuple(sorted(self.scan_at.items())), len(self.scan_bss))
-            if key == self._scan_cache_key:
-                return self._scan_cache
-            nets = [v[1] for v in self.scan_bss.values()]
             own_bssids = set()
             own_ssids = {s.lower() for s in SCAN_OWN_SSIDS}
             for aps in self.scan_own_aps.values():
@@ -1543,22 +1552,46 @@ class MeshState:
                     own_bssids.add(bssid)
                     if ssid:
                         own_ssids.add(ssid.lower())
-            sources = sorted(rid for rid in self.scan_at if rid in ROUTERS)
-            last = max(self.scan_at.values()) if self.scan_at else None
+            own_key = (frozenset(own_bssids), frozenset(own_ssids))
+            work = []
+            for rid in ROUTERS:
+                nets = [v[1] for v in (self.scan_bss.get(rid) or {}).values()]
+                key = (self.scan_at.get(rid), len(nets), own_key)
+                cached = self._scan_cache.get(rid)
+                work.append((rid, nets, key, cached if cached and cached[0] == key else None,
+                             self.scan_at.get(rid), self._own_channels(rid)))
 
         def is_own(n):
             return n["bssid"] in own_bssids or (n["ssid"] or "").lower() in own_ssids
 
-        value = {
+        routers, hidden = [], []
+        for rid, nets, key, cached, at, own_ch in work:
+            name = ROUTERS[rid].get("name", rid)
+            if not nets:
+                hidden.append(name)
+                continue
+            if cached is None:
+                cached = (key, analyze_scan(nets, is_own, use_bss_load=False))
+                with self.lock:
+                    self._scan_cache[rid] = cached
+            bands = {}
+            for band, data in cached[1].items():
+                own = own_ch.get(band)
+                d = dict(data)
+                # Auslastung NUR aus der eigenen Messung, auf dem eigenen Kanal
+                d["channels"] = [dict(r, measured_pct=(own["pct"] if own and r["channel"] == own["channel"] else None))
+                                 for r in data["channels"]]
+                d["own_util"] = own
+                d["measured_channels"] = 1 if own and any(r["channel"] == own["channel"] for r in data["channels"]) else 0
+                bands[band] = d
+            routers.append({"id": rid, "name": name, "updated_at": int(at * 1000) if at else None,
+                            "bands": bands})
+        return {
             "enabled": SCAN_INTERVAL_SEC > 0,
             "interval_sec": SCAN_INTERVAL_SEC,
-            "updated_at": int(last * 1000) if last else None,
-            "sources": [ROUTERS[rid].get("name", rid) for rid in sources],
-            "bands": analyze_scan(nets, is_own) if nets else None,
+            "routers": routers,
+            "hidden": hidden,
         }
-        with self.lock:
-            self._scan_cache_key, self._scan_cache = key, value
-        return value
 
     def util_snapshot(self):
         """Kopie der aktuellen Kanalauslastung: rid -> phy -> Werte oder None."""
@@ -1718,24 +1751,22 @@ def util_mqtt_values(util):
     return out
 
 
-# WLAN-Scan je Band (#13/#15), bewusst nur drei Topics je Band (jedes Topic
-# kostet einen mosquitto_pub-Aufruf auf dem Router):
-#   <base>/scan/<band>/recommendation   Empfehlung, z. B. "Kanal 6"
-#   <base>/scan/<band>/networks         JSON {"1": [eigene, fremde], ...}:
-#                                       Anzahl Netze auf/ueber dem Kanal
-#   <base>/scan/<band>/utilization      JSON {"11": 42.0, ...}: gemessene
-#                                       Auslastung in % (BSS Load), NUR
-#                                       Kanaele mit Messung
+# WLAN-Scan je Router und Band (#16), bewusst nur zwei Topics je Band
+# (jedes Topic kostet einen mosquitto_pub-Aufruf auf dem Router):
+#   <base>/<router>/scan/<band>/recommendation   Empfehlung, z. B. "Kanal 6"
+#   <base>/<router>/scan/<band>/networks         JSON {"1": [eigene, fremde], ...}:
+#                                                Anzahl Netze auf/ueber dem Kanal
+# Die eigene Auslastung steht schon in <base>/<router>/util/<band>/busy.
 def scan_mqtt_values(scan):
     out = []
-    for band, data in sorted(((scan or {}).get("bands") or {}).items()):
-        out.append(("scan/%s/recommendation" % band, data["recommendation"]["text"]))
-        out.append(("scan/%s/networks" % band, json.dumps(
-            {str(r["channel"]): [r["own_count"], r["foreign_count"]] for r in data["channels"]},
-            separators=(",", ":"))))
-        out.append(("scan/%s/utilization" % band, json.dumps(
-            {str(r["channel"]): r["measured_pct"] for r in data["channels"] if r["measured_pct"] is not None},
-            separators=(",", ":"))))
+    for r in (scan or {}).get("routers") or []:
+        for band, data in sorted((r.get("bands") or {}).items()):
+            if not data.get("network_count"):
+                continue
+            out.append(("%s/scan/%s/recommendation" % (r["id"], band), data["recommendation"]["text"]))
+            out.append(("%s/scan/%s/networks" % (r["id"], band), json.dumps(
+                {str(c["channel"]): [c["own_count"], c["foreign_count"]] for c in data["channels"]},
+                separators=(",", ":"))))
     return out
 
 

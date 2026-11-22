@@ -101,37 +101,37 @@ tables from measuring points.
 
 Every `scan.interval_sec` seconds (default 60, 0 = off) each router evaluates
 the networks it found last (`iw dev <if> scan dump`, one interface per
-radio). The results of all routers are merged; networks no router has seen
-for `scan.max_age_sec` are dropped. The live page shows two bar charts,
-2.4 and 5 GHz, without history:
+radio). Since 2.3 **each router has its own tab** showing what it receives
+at its location – results of different routers are no longer merged.
+Routers without scan data are hidden; a note lists them. Networks not seen
+for `scan.max_age_sec` are dropped. Per tab and band (2.4 and 5 GHz,
+without history):
 
-- **Number of networks per channel** (since 2.2): how many networks occupy
-  the 20 MHz channel fully or partly, blue = own, red = foreign, scaled to
-  the largest number found (same scale for both bands). Says nothing about
-  utilization. Tooltip with the strongest networks; bold channel number =
-  channel with own networks; DFS range shaded on 5 GHz.
-- **Measured utilization per channel** (since 2.2): only if an access point
-  reports it in its beacons (*BSS Load*, caused by all networks; the highest
-  value counts). If no AP in a band reports it, a note is shown instead – a
-  utilization in % cannot be measured then. (Up to 2.1 an estimated value in
-  % was shown here.)
+- **Spectrum:** every network as an area over its occupied bandwidth
+  (20/40/80/160 MHz), height = signal strength, with the **network name**
+  above it. Own networks (★) bold in cool colours, foreign ones faint in
+  warm colours; the colour is tied to the SSID. Names without overlap (own
+  first, then the strongest foreign ones); whatever finds no room is in the
+  tooltip.
+- **Number of networks per channel:** how many networks occupy the 20 MHz
+  channel fully or partly, blue = own, red = foreign, scaled to this
+  router's largest number. Says nothing about utilization. Bold channel
+  number = channel with own networks; DFS range shaded on 5 GHz.
+- **Utilization of the own channel:** only the router's **own measurement**
+  on the channel it uses (the same value as under channel utilization; for
+  40/80 MHz on the primary channel). Values reported by other access points
+  (BSS Load) are not shown.
+- **Recommendation** for this location: channel with the least use by
+  foreign networks, estimated from number and signal strength (2.4 GHz: 1,
+  6 or 11; 5 GHz: 80 MHz block, non-DFS preferred).
 - **Own networks** are the SSIDs/BSSIDs of the configured access points and
   the network a measuring point (client interface) is connected to, plus
   `scan.own_ssids`. If no own network is detected in a band, the page says
   so.
-- **Recommendation**: channel with the least use by foreign networks
-  (reported utilization, or internally estimated from number and signal
-  strength; 2.4 GHz: 1, 6 or 11; 5 GHz: 80 MHz block, non-DFS preferred).
 
-Above the bar charts there is a **spectrum** (since 2.1): every network as
-an area over its occupied bandwidth (20/40/80/160 MHz), height = signal
-strength, with the **network name** above it. Own networks (★) bold in cool
-colours, foreign ones faint in warm colours; the colour is tied to the
-SSID. Names are placed without overlap (own first, then the strongest
-foreign ones); whatever finds no room is in the tooltip. The channel axis
-is the same as in the bar chart below.
+The browser remembers the selected tab.
 
-Same logic as the WLAN Analyzer (Windows). **Active scanning** depends on
+**Active scanning** depends on
 `scan.trigger` (LuCI: Grundeinstellungen → WLAN-Scan):
 
 | Value | Behaviour |
@@ -167,9 +167,8 @@ With `mqtt.broker` set, the service publishes every
 | `<base>/<router>/util/<band>/driver` | WiFi driver, e.g. `ath9k`, `mt7915e` |
 | `<base>/<router>/util/<band>/own_sta` | own traffic measured via the connected devices, % |
 | `<base>/<router>/util/<band>/rx_own`, `…/rx_other` | received from own devices / other networks, % (drivers without BSS receive time) |
-| `<base>/scan/<band>/recommendation` | WiFi scan: channel recommendation, e.g. `Kanal 6` |
-| `<base>/scan/<band>/networks` | WiFi scan: number of networks per channel as JSON `{"channel": [own, foreign]}`, e.g. `{"1":[1,3],…}` |
-| `<base>/scan/<band>/utilization` | WiFi scan: measured utilization in % (BSS Load), only channels with a report, e.g. `{"11":42.0}` |
+| `<base>/<router>/scan/<band>/recommendation` | WiFi scan of this router: channel recommendation, e.g. `Kanal 6` |
+| `<base>/<router>/scan/<band>/networks` | WiFi scan of this router: number of networks per channel as JSON `{"channel": [own, foreign]}`, e.g. `{"1":[1,3],…}` |
 
 `<band>` is `2g`, `5g` or `6g`. If a router has two radios in the same
 band, the radio name (`phy0`, `phy1`, …) is used instead. Values the driver
@@ -368,24 +367,24 @@ the current version (architecture `all`, run on any target):
 
 | File | for |
 |---|---|
-| `mesh-roaming_2.2-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_2.2-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_2.2-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_2.2-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
+| `mesh-roaming_2.3-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_2.3-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_2.3-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_2.3-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
 
 ```sh
 # on the PC: copy the packages to the router (-O: Dropbear has no SFTP)
-scp -O packages/*_2.2-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_2.3-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # on the router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: packages intact?
 apk update
-apk add --allow-untrusted ./mesh-roaming_2.2-r1_all.apk ./luci-app-mesh-roaming_2.2-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_2.3-r1_all.apk ./luci-app-mesh-roaming_2.3-r1_all.apk
 
 # or on the router (opkg, up to OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_2.2-r1_all.ipk ./luci-app-mesh-roaming_2.2-r1_all.ipk
+opkg install ./mesh-roaming_2.3-r1_all.ipk ./luci-app-mesh-roaming_2.3-r1_all.ipk
 ```
 
 The package manager fetches the dependencies (`python3`, `python3-sqlite3`,
@@ -492,9 +491,9 @@ own [third-party notices](tools/WlanAnalyzer/THIRD-PARTY-NOTICES.md).
 
 | Program | Version | Shown in |
 |---|---|---|
-| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 2.2 | `--version`, live page header, LuCI page title, `/config.json` |
-| Raspberry Pi variant (`src/`, `systemd/`) | 2.2 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
-| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 2.2-r1 | `apk info -v` or `opkg list-installed` |
+| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 2.3 | `--version`, live page header, LuCI page title, `/config.json` |
+| Raspberry Pi variant (`src/`, `systemd/`) | 2.3 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
+| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 2.3-r1 | `apk info -v` or `opkg list-installed` |
 | WLAN Analyzer | 1.2.0 | title bar, *Info*, `--version`, EXE file properties |
 
 Changes per version: [`CHANGELOG.md`](CHANGELOG.md). All version strings of

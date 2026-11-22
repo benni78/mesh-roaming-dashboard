@@ -2,6 +2,21 @@
 
 ## Mesh Roaming Dashboard
 
+### 2.3 (Pakete 2.3-r1)
+
+- **Nachbarkanäle je Router** (Issue #16): eine Registerkarte je Router mit
+  dem, was er an seinem Standort empfängt; keine Zusammenführung über alle
+  Router mehr (die z. B. auf Kanal 6 „95 %“ eines fremden APs zeigte,
+  während der eigene Router 42,8 % maß). Router ohne Scan-Daten werden
+  ausgeblendet und im Hinweis genannt; die gewählte Karte merkt sich der
+  Browser.
+- Auslastung: nur noch die **eigene Messung** des Routers auf seinem Kanal,
+  keine BSS-Load-Werte anderer Access Points. Kanalempfehlung je Standort.
+- MQTT: `…/<router>/scan/<band>/recommendation` und
+  `…/<router>/scan/<band>/networks` statt `…/scan/<band>/…`;
+  `utilization` entfällt (eigene Messung: `…/<router>/util/<band>/busy`).
+- `data.json`: `scan.routers` (je Router `bands`) und `scan.hidden`.
+
 ### Dokumentation (nach 2.2)
 
 - README: Das Datenschutz-Kapitel steht jetzt als eigenes Kapitel nach

@@ -159,10 +159,10 @@ der Neustart fehlt. Änderungen je Version: [`CHANGELOG.md`](../CHANGELOG.md).
   Treiber kann. Dazu der eigene Verkehr über die verbundenen Geräte,
   Rauschen (und bei Messpunkten Signal/SNR) mit Bewertung gut/mittel/
   schlecht. Funktioniert auch mit Client-Interfaces (Messpunkte).
-- Nachbarkanäle aus dem WLAN-Scan der Router: je ein Diagramm für 2,4 und
-  5 GHz mit Spektrum (Netznamen über ihrer belegten Bandbreite), Anzahl
-  eigener/fremder Netze je Kanal, gemessener Auslastung (nur wenn die APs
-  sie melden) und Kanalempfehlung (Einstellungen in
+- Nachbarkanäle aus dem WLAN-Scan der Router, je Router eine Registerkarte:
+  für 2,4 und 5 GHz Spektrum (Netznamen über ihrer belegten Bandbreite),
+  Anzahl eigener/fremder Netze je Kanal, Auslastung des eigenen Kanals
+  (eigene Messung) und Kanalempfehlung für diesen Standort (Einstellungen in
   der `config.json` unter `scan`, siehe README).
 - Mit MQTT zusätzlich die Auslastungswerte je Router und Band, z. B. für
   openHAB → InfluxDB → Grafana (Topics: README, Abschnitt „MQTT-Topics“).
