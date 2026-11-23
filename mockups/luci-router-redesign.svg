@@ -40,9 +40,9 @@
   <g>
     <rect x="20" y="166" width="920" height="44" fill="#fff" stroke="#e3e6e9"/>
     <text x="32" y="193" class="muted">☰</text>
-    <text x="56" y="193" class="td" font-weight="600">HiLink-RM65-A</text>
+    <text x="56" y="193" class="td" font-weight="600">Router-Wohnzimmer</text>
     <text x="230" y="193" class="td">Wohnzimmer</text>
-    <text x="370" y="193" class="td">192.168.1.1</text>
+    <text x="370" y="193" class="td">192.0.2.11</text>
     <rect x="508" y="180" width="16" height="16" rx="3" fill="#0069d6"/><path d="M511 188 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none"/>
     <rect x="622" y="180" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <circle cx="686" cy="188" r="5" fill="#3aa655"/><text x="696" y="193" class="td">erreichbar</text>
@@ -53,9 +53,9 @@
   <g>
     <rect x="20" y="210" width="920" height="44" fill="#fafbfc" stroke="#e3e6e9"/>
     <text x="32" y="237" class="muted">☰</text>
-    <text x="56" y="237" class="td" font-weight="600">HiLink-RM65-B</text>
+    <text x="56" y="237" class="td" font-weight="600">Router-Buero</text>
     <text x="230" y="237" class="td">Büro</text>
-    <text x="370" y="237" class="td">192.168.1.2</text>
+    <text x="370" y="237" class="td">192.0.2.12</text>
     <rect x="508" y="224" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <rect x="622" y="224" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <circle cx="686" cy="232" r="5" fill="#3aa655"/><text x="696" y="237" class="td">erreichbar</text>
@@ -66,9 +66,9 @@
   <g>
     <rect x="20" y="254" width="920" height="44" fill="#fff" stroke="#e3e6e9"/>
     <text x="32" y="281" class="muted">☰</text>
-    <text x="56" y="281" class="td" font-weight="600">Archer-AX23-B</text>
+    <text x="56" y="281" class="td" font-weight="600">Router-Keller</text>
     <text x="230" y="281" class="td">Keller</text>
-    <text x="370" y="281" class="td">192.168.1.3</text>
+    <text x="370" y="281" class="td">192.0.2.13</text>
     <rect x="508" y="268" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <rect x="622" y="268" width="16" height="16" rx="3" fill="#0069d6"/><path d="M625 276 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none"/>
     <circle cx="686" cy="276" r="5" fill="#9aa0a6"/><text x="696" y="281" class="muted">deaktiviert</text>
@@ -79,9 +79,9 @@
   <g>
     <rect x="20" y="298" width="920" height="44" fill="#fafbfc" stroke="#e3e6e9"/>
     <text x="32" y="325" class="muted">☰</text>
-    <text x="56" y="325" class="td" font-weight="600">Archer-AX23-C</text>
+    <text x="56" y="325" class="td" font-weight="600">Router-Dach</text>
     <text x="230" y="325" class="td">Dachgeschoss</text>
-    <text x="370" y="325" class="td">192.168.1.4</text>
+    <text x="370" y="325" class="td">192.0.2.14</text>
     <rect x="508" y="312" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <rect x="622" y="312" width="16" height="16" rx="3" fill="#fff" stroke="#999"/>
     <circle cx="686" cy="320" r="5" fill="#d9534f"/><text x="696" y="325" class="td">nicht erreichbar</text>
@@ -112,7 +112,7 @@
   <!-- ========== Ansicht 2: Bearbeiten-Dialog ========== -->
   <rect x="0" y="550" width="960" height="460" fill="#000" opacity="0.08"/>
   <rect x="160" y="566" width="640" height="428" rx="6" fill="#fff" stroke="#c8ccd0"/>
-  <text x="184" y="600" class="h2">Router bearbeiten: HiLink-RM65-A</text>
+  <text x="184" y="600" class="h2">Router bearbeiten: Router-Wohnzimmer</text>
   <line x1="160" y1="614" x2="800" y2="614" stroke="#e3e6e9"/>
 
   <text x="360" y="644" class="lbl">ID</text>
@@ -120,13 +120,13 @@
   <text x="684" y="645" class="hint">nach Anlage fix</text>
 
   <text x="360" y="680" class="lbl">Name</text>
-  <rect x="376" y="664" width="300" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="681" class="td">HiLink-RM65-A</text>
+  <rect x="376" y="664" width="300" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="681" class="td">Router-Wohnzimmer</text>
 
   <text x="360" y="716" class="lbl">Raum</text>
   <rect x="376" y="700" width="300" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="717" class="td">Wohnzimmer</text>
 
   <text x="360" y="752" class="lbl">IP-Adresse</text>
-  <rect x="376" y="736" width="300" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="753" class="td">192.168.1.1</text>
+  <rect x="376" y="736" width="300" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="753" class="td">192.0.2.11</text>
 
   <text x="360" y="788" class="lbl">Position horizontal / vertikal (px)</text>
   <rect x="376" y="772" width="90" height="24" rx="3" fill="#fff" stroke="#bbb"/><text x="386" y="789" class="td">220</text>
