@@ -164,6 +164,9 @@ der Neustart fehlt. Änderungen je Version: [`CHANGELOG.md`](../CHANGELOG.md).
   Anzahl eigener/fremder Netze je Kanal, Auslastung des eigenen Kanals
   (eigene Messung) und Kanalempfehlung für diesen Standort (Einstellungen in
   der `config.json` unter `scan`, siehe README).
+- Kanalplan für alle Router (Mesh-Gruppen gemeinsam) und die Verbindungen
+  zwischen den Routern (LAN, batman-adv, 802.11s) auf der Karte; ein Switch
+  lässt sich in der `config.json` unter `map_nodes` eintragen.
 - Mit MQTT zusätzlich die Auslastungswerte je Router und Band, z. B. für
   openHAB → InfluxDB → Grafana (Topics: README, Abschnitt „MQTT-Topics“).
 - Client-Punkte: voller Punkt = 5 GHz, Ring = 2,4 GHz.

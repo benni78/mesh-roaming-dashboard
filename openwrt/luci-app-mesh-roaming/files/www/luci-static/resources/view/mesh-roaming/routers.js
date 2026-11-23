@@ -267,6 +267,36 @@ return view.extend({
 		o.modalonly = true;
 		o.datatype = 'ipaddr';
 
+		// Weitere Kartenpunkte (#4), z. B. ein Switch: LAN-Verbindungen, hinter
+		// denen mehrere Router haengen, enden auf der Karte an diesem Punkt.
+		s = m.section(form.GridSection, 'node', 'Weitere Kartenpunkte',
+			'Z. B. ein Switch, an dem mehrere Router per Kabel hängen. Ohne Eintrag setzt der Dienst bei Bedarf ' +
+			'einen gedachten Punkt „LAN/Switch“ zwischen die betroffenen Router.');
+		s.addremove = true;
+		s.anonymous = true;
+		s.nodescriptions = true;
+
+		o = s.option(form.Value, 'name', 'Name');
+		o.rmempty = false;
+		o.placeholder = 'Switch';
+
+		o = s.option(form.Value, 'id', 'ID');
+		o.rmempty = false;
+		o.datatype = 'maxlength(64)';
+		o.placeholder = 'switch';
+
+		o = s.option(form.Value, 'map_x', 'Position horizontal (px)', mapHint);
+		o.datatype = 'range(0,%d)'.format(mapWidth);
+		o.default = '450';
+
+		o = s.option(form.Value, 'map_y', 'Position vertikal (px)', mapHint);
+		o.datatype = 'range(0,%d)'.format(mapHeight);
+		o.default = '560';
+
+		o = s.option(form.Flag, 'disabled', 'Deaktiviert');
+		o.editable = true;
+		o.default = '0';
+
 		return m.render().then(L.bind(mrcommon.withHints, mrcommon, versions));
 	}
 });

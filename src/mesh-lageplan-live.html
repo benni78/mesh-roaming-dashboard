@@ -217,6 +217,24 @@
   .scan-tab small{color:var(--text-muted);margin-left:6px;font-family:var(--font-mono);font-size:10px;}
   .scan-hidden-note{font-size:10.5px;color:var(--text-muted);margin:6px 0 0;}
   .scan-hidden-note:empty{display:none;}
+  .link-legend{margin-top:8px;padding-top:8px;}
+  .link-swatch{display:inline-block;width:22px;height:0;border-top:3px solid;flex:none;}
+  .link-swatch.dashed{border-top-style:dashed;}
+  .link-toggle{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;}
+  .plan-table{width:100%;border-collapse:collapse;font-size:12.5px;}
+  .plan-table th{text-align:left;font-weight:600;color:var(--text-secondary);font-size:11px;text-transform:uppercase;
+    letter-spacing:.4px;padding:6px 8px;border-bottom:1px solid var(--panel-border);}
+  .plan-table td{padding:8px;border-bottom:1px solid var(--panel-border);vertical-align:top;}
+  .plan-table .mono{font-family:var(--font-mono);white-space:nowrap;}
+  .plan-change{color:var(--chanutil-other);font-weight:700;}
+  .plan-same{color:var(--text-muted);}
+  .plan-tag{display:inline-block;font-family:var(--font-mono);font-size:9.5px;text-transform:uppercase;padding:0 5px;
+    border-radius:3px;margin-left:6px;color:#06200f;background:var(--chanutil-tx);}
+  .plan-tag.pre{color:#2e1d03;background:var(--chanutil-other);}
+  .plan-members{color:var(--text-muted);font-size:11px;}
+  .plan-why{color:var(--text-secondary);font-size:11.5px;}
+  .scan-progress{font-family:var(--font-mono);font-size:10px;color:var(--text-muted);margin:-2px 0 4px;}
+  @media (max-width:700px){.plan-table .why-col{display:none;}}
   .main-col{display:flex;flex-direction:column;gap:20px;min-width:0;}
   .scan-charts{display:flex;flex-direction:column;gap:18px;margin-top:10px;}
   .scan-chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);margin-bottom:4px;}
@@ -288,6 +306,7 @@
         <span class="legend-item"><span class="sig-dot hollow"></span>2,4 GHz (Ring)</span>
         <span id="ssidLegend" style="display:contents"></span>
       </div>
+      <div class="legend link-legend" id="linkLegend"></div>
     </section>
 
     <section class="panel scan-panel" id="scanPanel">
@@ -301,6 +320,13 @@
       </div>
       <div class="util-legend" id="scanLegend"></div>
       <div class="util-notes" id="scanNotes"></div>
+    </section>
+    <section class="panel" id="planPanel">
+      <h2>Kanalplan</h2>
+      <p class="hint">Gemeinsame Empfehlung für alle eingetragenen Router – aus den Scans aller Router (fremde Netze am
+        jeweiligen Standort, eigene Router, die sich gegenseitig hören) und den Mesh-Verbindungen. Nur eine Empfehlung,
+        es wird nichts automatisch umgestellt.</p>
+      <div id="planBody"></div>
     </section>
     </div>
 
@@ -460,6 +486,11 @@
   var scanNotes = document.getElementById('scanNotes');
   var scanHint = document.getElementById('scanHint');
   var lastScan = null;   // "scan" aus /data.json (#13)
+  var lastLinks = null;  // "links" aus /data.json (#4)
+  var lastPlan = null;   // "plan" aus /data.json (#17)
+  var MAP_NODES = [];    // weitere Kartenpunkte (z. B. Switch) aus /config.json
+  var showLinks = true;
+  try { showLinks = window.localStorage.getItem('meshRoaming.showLinks') !== '0'; } catch (e) {}
   var scanTabs = document.getElementById('scanTabs');
   var scanHiddenNote = document.getElementById('scanHiddenNote');
   // Gewaehlte Registerkarte (Router) - pro Betrachter im Browser gemerkt (#16)
@@ -495,6 +526,7 @@
       (r.mgmt_ips || []).forEach(function(ip){ MGMT_IP_TO_ROUTER[String(ip).toLowerCase()] = r.id; });
     });
 
+    MAP_NODES = Array.isArray(cfg.map_nodes) ? cfg.map_nodes : [];
     if (cfg.roaming) {
       if (typeof cfg.roaming.reachable_signal_threshold_dbm === 'number') REACHABLE_SIGNAL_THRESHOLD = cfg.roaming.reachable_signal_threshold_dbm;
       if (typeof cfg.roaming.shift_amount_min === 'number') SHIFT_MIN = cfg.roaming.shift_amount_min;
@@ -650,8 +682,77 @@
     return defaultAngle + delta * shiftAmount;
   }
 
+  // ---- Verbindungen zwischen den Routern (#4) --------------------------------
+  // Farbe = Art, Staerke = Durchsatz/Linkgeschwindigkeit, durchgezogen = von
+  // batman aktuell genutzter Weg bzw. LAN mit Link, gestrichelt = moeglicher Weg.
+  var LINK_TYPES = {
+    'lan':      { color:'#9db0b8', label:'LAN (Kabel)' },
+    'bat-wifi': { color:'#5cc17e', label:'batman über Funk (802.11s)' },
+    'bat-lan':  { color:'#e8a33d', label:'batman über Kabel' },
+    'mesh':     { color:'#4ea8de', label:'802.11s ohne batman' }
+  };
+  function linkNodePos(id){
+    if (HOST_POS[id]) return HOST_POS[id];
+    var n = (lastLinks && lastLinks.nodes || []).concat(MAP_NODES).filter(function(x){ return x.id === id; })[0];
+    return n ? { x:n.map_x, y:n.map_y, node:n } : null;
+  }
+  function linkParts(){
+    if (!showLinks || !lastLinks || !lastLinks.edges) return { lines:[], nodes:[] };
+    var lines = [], nodes = [], pairCount = {};
+    lastLinks.edges.forEach(function(e){
+      var a = linkNodePos(e.a), b = linkNodePos(e.b);
+      if (!a || !b) return;
+      var key = [e.a, e.b].sort().join('|');
+      var k = pairCount[key] = (pairCount[key] || 0) + 1;
+      var dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx*dx + dy*dy) || 1;
+      var off = (k - 1) * 6 * (k % 2 ? 1 : -1);          // parallele Linien je Art
+      var ox = -dy / d * off, oy = dx / d * off;
+      var t = LINK_TYPES[e.type] || LINK_TYPES.lan;
+      var w = 1.5 + Math.min(4.5, Math.log(1 + (e.mbit || 0) / 25) / Math.LN2);
+      var tip = t.label + (e.used ? '' : ' (möglicher Weg)') + '\n' + (ROUTER_BY_ID[e.a] ? ROUTER_BY_ID[e.a].name : e.a) +
+        ' – ' + (ROUTER_BY_ID[e.b] ? ROUTER_BY_ID[e.b].name : (b.node ? b.node.name : e.b)) +
+        (e.via && e.via.length ? '\nüber ' + e.via.join(', ') : '') +
+        (e.mbit != null ? '\n' + fmt(e.mbit) + ' Mbit/s' : '') + (e.signal != null ? ' · Signal ' + e.signal + ' dBm' : '');
+      lines.push('<line x1="'+fmt(a.x+ox)+'" y1="'+fmt(a.y+oy)+'" x2="'+fmt(b.x+ox)+'" y2="'+fmt(b.y+oy)+'" stroke="'+t.color+'" '+
+        'stroke-width="'+fmt(w)+'" stroke-linecap="round" opacity="0.8"'+(e.used ? '' : ' stroke-dasharray="6,5"')+'>'+
+        '<title>'+escapeHtml(tip)+'</title></line>');
+    });
+    var seenNodes = {};
+    (lastLinks.nodes || []).concat(MAP_NODES).forEach(function(n){
+      if (seenNodes[n.id] || typeof n.map_x !== 'number') return;
+      seenNodes[n.id] = true;
+      var used = lastLinks.edges.some(function(e){ return e.a === n.id || e.b === n.id; });
+      if (!used && n.implicit) return;
+      nodes.push('<rect x="'+fmt(n.map_x-9)+'" y="'+fmt(n.map_y-7)+'" width="18" height="14" rx="3" fill="#2f3d46" stroke="#9db0b8" stroke-width="1.5">'+
+        '<title>'+escapeHtml((n.name || n.id) + (n.implicit ? ' (automatisch: mehrere Router hinter einem Kabel-Port)' : ''))+'</title></rect>');
+      nodes.push('<text class="host-sub" x="'+fmt(n.map_x)+'" y="'+fmt(n.map_y+22)+'" text-anchor="middle">'+escapeHtml(n.name || n.id)+'</text>');
+    });
+    return { lines:lines, nodes:nodes };
+  }
+  function renderLinkLegend(){
+    var el = document.getElementById('linkLegend');
+    if (!el) return;
+    if (!lastLinks || !lastLinks.enabled) { el.innerHTML = ''; return; }
+    var types = {};
+    (lastLinks.edges || []).forEach(function(e){ types[e.type] = true; });
+    var items = Object.keys(LINK_TYPES).filter(function(k){ return types[k]; }).map(function(k){
+      return '<span class="legend-item"><span class="link-swatch" style="border-top-color:'+LINK_TYPES[k].color+'"></span>'+LINK_TYPES[k].label+'</span>';
+    });
+    if (items.length) items.push('<span class="legend-item"><span class="link-swatch dashed" style="border-top-color:var(--text-secondary)"></span>möglicher Weg</span>');
+    el.innerHTML = '<label class="link-toggle"><input type="checkbox" id="linkToggle"'+(showLinks ? ' checked' : '')+'> Verbindungen</label>' +
+      (items.length ? items.join('') : '<span class="legend-item">noch keine Verbindungen erkannt</span>');
+    var cb = document.getElementById('linkToggle');
+    cb.addEventListener('change', function(){
+      showLinks = cb.checked;
+      try { window.localStorage.setItem('meshRoaming.showLinks', showLinks ? '1' : '0'); } catch (e) {}
+      renderMap();
+    });
+  }
+
   function renderMap(){
     var bgParts = [], reachParts = [], dotParts = [], hostParts = [];
+    var lp = linkParts();
+    renderLinkLegend();
     var dotPos = {};
 
     ROUTERS.forEach(function(r){
@@ -740,7 +841,7 @@
       });
     });
 
-    staticGroup.innerHTML = bgParts.concat(reachParts, dotParts, hostParts).join('');
+    staticGroup.innerHTML = bgParts.concat(lp.lines, lp.nodes, reachParts, dotParts, hostParts).join('');
     staticGroup.querySelectorAll('[data-mac]').forEach(function(el){
       el.addEventListener('click', function(){ showClientDetail(el.getAttribute('data-mac')); });
     });
@@ -1274,18 +1375,22 @@
       return svg.join('');
     }
     // Zeichenreihenfolge: fremde zuerst, eigene oben drueber, je schwach -> stark
-    var drawOrder = nets.slice().sort(function(a, b){ return (a.own - b.own) || (a.signal - b.signal); });
+    // Eigene Interfaces dieses Routers ("self", ohne Signal) oben und gestrichelt
+    var sig = function(n){ return n.signal == null ? 999 : n.signal; };
+    var drawOrder = nets.slice().sort(function(a, b){ return (a.own - b.own) || (sig(a) - sig(b)); });
     var geo = function(n){
       var x1 = clampX(specX(rows, n.lo_mhz)), x2 = clampX(specX(rows, n.hi_mhz));
-      return { x1:x1, x2:x2, top:y(n.signal), slope: Math.min((x2 - x1) * 0.18, 10) };
+      return { x1:x1, x2:x2, top: n.self ? SPEC_TOP + 4 : y(n.signal), slope: Math.min((x2 - x1) * 0.18, 10) };
     };
+    var selfName = function(n){ return n.kind === 'mesh' ? 'Mesh (dieser Router)' : (n.ssid || '(versteckt)') + ' (dieser Router)'; };
     svg.push('<g clip-path="none">');
     drawOrder.forEach(function(n){
       var g = geo(n), c = specColor(n.ssid, n.own);
       var pts = g.x1+','+base+' '+(g.x1+g.slope)+','+g.top+' '+(g.x2-g.slope)+','+g.top+' '+g.x2+','+base;
-      var tip = (n.own ? '★ eigenes Netz: ' : 'Fremdes Netz: ')+(n.ssid || '(versteckt)')+'\n'+
-        n.signal+' dBm · Kanal '+n.primary+' · '+(n.hi_mhz - n.lo_mhz)+' MHz ('+n.lo_mhz+'–'+n.hi_mhz+' MHz)';
-      svg.push('<polygon class="scan-spec-net" points="'+pts+'" fill="'+c+'" fill-opacity="'+(n.own ? 0.3 : 0.1)+'" '+
+      var tip = n.self ? '★ '+selfName(n)+'\nKanal '+n.primary+' · '+(n.hi_mhz - n.lo_mhz)+' MHz'
+        : (n.own ? '★ eigenes Netz: ' : 'Fremdes Netz: ')+(n.ssid || '(versteckt)')+'\n'+
+          n.signal+' dBm · Kanal '+n.primary+' · '+(n.hi_mhz - n.lo_mhz)+' MHz ('+n.lo_mhz+'–'+n.hi_mhz+' MHz)';
+      svg.push('<polygon class="scan-spec-net" '+(n.self ? 'stroke-dasharray="5 3" ' : '')+'points="'+pts+'" fill="'+c+'" fill-opacity="'+(n.self ? 0.06 : n.own ? 0.3 : 0.1)+'" '+
         'stroke="'+c+'" stroke-opacity="'+(n.own ? 1 : 0.65)+'" stroke-width="'+(n.own ? 2 : 1)+'" stroke-linejoin="round">'+
         '<title>'+escapeHtml(tip)+'</title></polygon>');
     });
@@ -1294,15 +1399,16 @@
     // setzen; fremde ohne freien Platz bleiben unbeschriftet. Dieselbe SSID auf
     // demselben Kanal (mehrere APs) nur einmal.
     var placed = [], seen = {};
-    var labelOrder = nets.slice().sort(function(a, b){ return (b.own - a.own) || (b.signal - a.signal); });
+    var labelOrder = nets.slice().sort(function(a, b){ return (b.own - a.own) || (sig(b) - sig(a)); });
     var LINE = 13;
     labelOrder.forEach(function(n){
       var key = (n.ssid || '')+'|'+(n.lo_mhz + n.hi_mhz);
       if (seen[key]) return;
       seen[key] = true;
-      var text = (n.own ? '★ ' : '')+(n.ssid || '(versteckt)');
+      var text = n.self ? '★ '+selfName(n) : (n.own ? '★ ' : '')+(n.ssid || '(versteckt)');
       var w = text.length * (n.own ? 6.6 : 6.0) + 4;
       var g = geo(n);
+      if (n.self) g.top = SPEC_TOP + 4 + LINE + 2;
       var cx = (g.x1 + g.x2) / 2;
       var rx = Math.max(xMin, Math.min(xMax - w, cx - w / 2));
       var ry = g.top - LINE - 1, free = false;
@@ -1379,7 +1485,8 @@
 
   function scanNetList(r){
     return (r.networks || []).map(function(n){
-      return '  '+(n.own ? '★ ' : '')+(n.ssid || '(versteckt)')+' · '+n.signal+' dBm · Kanal '+n.primary;
+      return '  '+(n.own ? '★ ' : '')+(n.ssid || (n.self ? 'Mesh' : '(versteckt)'))+
+        (n.self ? ' (dieser Router)' : ' · '+n.signal+' dBm')+' · Kanal '+n.primary;
     });
   }
 
@@ -1406,6 +1513,10 @@
       '<span class="scan-rec">Empfehlung: '+escapeHtml(data.recommendation.text)+'</span></div>';
     var rows = data.channels;
     var parts = [head];
+    if (data.progress && data.progress.total) {
+      parts.push('<div class="scan-progress">Scan rotierend: '+data.progress.done+' von '+data.progress.total+' Kanälen'+
+        (data.progress.done < data.progress.total ? ' – Bild noch unvollständig' : ' – vollständig')+'</div>');
+    }
     if (!data.own_network_count) {
       parts.push('<div class="scan-warn">In diesem Band wurde kein eigenes Netz erkannt. Eigen sind automatisch die Netze '+
         'der eingetragenen Access Points und das Netz, mit dem ein Messpunkt verbunden ist; weitere SSIDs unter '+
@@ -1504,6 +1615,35 @@
       '5 GHz: 80-MHz-Block, ohne DFS bevorzugt).';
   }
 
+  function renderPlan(){
+    var el = document.getElementById('planBody');
+    if (!el) return;
+    var p = lastPlan;
+    if (!p || !p.rows || !p.rows.length) {
+      el.innerHTML = '<div class="scan-empty">Noch keine Daten für einen Kanalplan (WLAN-Scan der Router abwarten).</div>';
+      return;
+    }
+    var band = { '2g':'2,4 GHz', '5g':'5 GHz' };
+    var rows = p.rows.map(function(r){
+      var who = r.mesh ? 'Mesh-Gruppe<span class="plan-tag">802.11s</span><div class="plan-members">'+escapeHtml(r.names)+
+          (r.mesh_ids && r.mesh_ids.length ? ' · mesh_id „'+escapeHtml(r.mesh_ids.join('“, „'))+'“' : '')+'</div>'
+        : escapeHtml(r.names);
+      if (r.preliminary) who += '<span class="plan-tag pre">vorläufig</span>';
+      return '<tr><td>'+who+'</td><td>'+band[r.band]+'</td><td class="mono">'+escapeHtml(r.current || '–')+'</td>'+
+        '<td class="mono '+(r.change ? 'plan-change' : 'plan-same')+'">'+escapeHtml(r.recommended)+(r.change ? '' : ' – beibehalten')+'</td>'+
+        '<td class="plan-why why-col">'+escapeHtml(r.reason)+'</td></tr>';
+    });
+    (p.sensors || []).forEach(function(name){
+      rows.push('<tr><td>'+escapeHtml(name)+'</td><td>–</td><td class="mono">–</td><td class="mono plan-same">–</td>'+
+        '<td class="plan-why why-col">Messpunkt (WLAN-Client): folgt dem Kanal seines Access Points, liefert nur Scan-Daten.</td></tr>');
+    });
+    el.innerHTML = '<table class="plan-table"><thead><tr><th>Router / Gruppe</th><th>Band</th><th>Aktuell</th><th>Empfohlen</th>'+
+      '<th class="why-col">Begründung</th></tr></thead><tbody>'+rows.join('')+'</tbody></table>'+
+      '<div class="util-notes">Bewertung je Kanal: fremde Netze am Standort jedes Routers (Anzahl × Signal) + eigene Router, '+
+      'die sich auf überlappendem Kanal hören + Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher). Router einer Mesh-Gruppe '+
+      'müssen denselben Kanal nutzen und gleichzeitig umgestellt werden.</div>';
+  }
+
   function render(){
     setBadge();
     renderMap();
@@ -1511,6 +1651,7 @@
     renderLog();
     renderUtil();
     renderScan();
+    renderPlan();
     refreshDetailIfOpen();
   }
 
@@ -1534,6 +1675,8 @@
     routerStatus = (raw && raw.meta && raw.meta.routerStatus) || {};
     lastChannelUtil = (raw && raw.channelUtil && typeof raw.channelUtil === 'object') ? raw.channelUtil : {};
     lastScan = (raw && raw.scan && typeof raw.scan === 'object') ? raw.scan : null;
+    lastLinks = (raw && raw.links && typeof raw.links === 'object') ? raw.links : null;
+    lastPlan = (raw && raw.plan && typeof raw.plan === 'object') ? raw.plan : null;
 
     var newAssignment = {};
     Object.keys(perRouter).forEach(function(rid){
@@ -1590,7 +1733,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '2.3'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '3.0'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

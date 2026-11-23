@@ -29,7 +29,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "2.3"  # MESH_ROAMING_VERSION
+__version__ = "3.0"  # MESH_ROAMING_VERSION
 
 import argparse
 import json
@@ -130,6 +130,18 @@ def build_config(sections):
         if ssid and color:
             ssid_colors_by_name[ssid] = color
 
+    # Weitere Kartenpunkte, z. B. ein Switch (#4): "config node"
+    map_nodes = []
+    for s in sections:
+        if s["type"] != "node":
+            continue
+        o = s["options"]
+        nid = _str(o, "id", s.get("name") or "")
+        if not nid or _bool(o, "disabled", False):
+            continue
+        map_nodes.append({"id": nid, "name": _str(o, "name", nid), "map_x": _int(o, "map_x", 0),
+                          "map_y": _int(o, "map_y", 0), "type": _str(o, "type", "switch")})
+
     routers = []
     for s in sections:
         if s["type"] != "router":
@@ -216,8 +228,13 @@ def build_config(sections):
             "interval_sec": _int(g, "scan_interval_sec", 60),
             "trigger": _str(g, "scan_trigger", "clients"),
             "own_ssids": gl.get("scan_own_ssid", []),
-            "max_age_sec": _int(g, "scan_max_age_sec", 300),
+            "max_age_sec": _int(g, "scan_max_age_sec", 900),
+            "channels_per_cycle": _int(g, "scan_channels_per_cycle", 4),
         },
+        "links": {
+            "interval_sec": _int(g, "links_interval_sec", 30),
+        },
+        "map_nodes": map_nodes,
         "routers": routers,
         "mqtt": {
             "broker": mqtt_broker,

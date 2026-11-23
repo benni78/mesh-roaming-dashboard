@@ -46,6 +46,11 @@ aus `examples/config.example.json`) – keine echten Netzwerkdaten.*
   WLAN-Umgebung; zwei Diagramme (2,4 und 5 GHz) zeigen, wie stark jeder
   Kanal belegt ist, getrennt nach eigenen und fremden Netzen, mit
   Kanalempfehlung (siehe [Nachbarkanäle](#nachbarkanäle-wlan-scan)).
+- **Kanalplan (ab 3.0):** gemeinsame Kanalempfehlung für alle Router,
+  Mesh-Gruppen gemeinsam (siehe [Kanalplan](#kanalplan)).
+- **Verbindungen zwischen den Routern (ab 3.0):** LAN, batman-adv und
+  802.11s als Linien auf der Karte (siehe
+  [Verbindungen](#verbindungen-zwischen-den-routern)).
 - **Messpunkte:** Ein Router, der nur als WLAN-Client im Netz hängt, kann
   als „Messpunkt“ eingetragen werden und misst dann nur die Kanalauslastung
   seiner Funkkarten.
@@ -100,9 +105,18 @@ keine Client-Listen, DHCP-Leases oder ARP-Tabellen ab.
 
 ### Nachbarkanäle (WLAN-Scan)
 
-Jeder Router wertet alle `scan.interval_sec` Sekunden (Standard 60, 0 = aus)
-die zuletzt gefundenen Netze aus (`iw dev <if> scan dump`, je Funkkarte ein
-Interface). Ab 2.3 hat **jeder Router eine eigene Registerkarte** mit dem,
+Jeder Router scannt alle `scan.interval_sec` Sekunden (Standard 60, 0 = aus)
+je Funkkarte ein Interface. **Ab 3.0 rotierend:** je Durchlauf die nächsten
+`scan.channels_per_cycle` Kanäle (Standard 4) aus der Kanalliste der
+Funkkarte, blockierend (`iw dev <if> scan [ap-force] freq …`) und sofort
+ausgewertet. Bei einem Access Point verlässt die Funkkarte so je Minute nur
+etwa 0,5 s ihren Kanal statt einige Sekunden am Stück; das vollständige
+Bild steht nach etwa 4 min (2,4 GHz) bzw. 7 min (5 GHz), der Fortschritt
+steht über jedem Band. (Bis 2.3 wurden die Ergebnisse erst eine Minute
+später gelesen – da hatte der Kernel Netze auf fremden Kanälen nach 30 s
+schon vergessen.) Die eigenen AP- und Mesh-Interfaces eines Routers sieht er
+im Scan nicht selbst; sie erscheinen gestrichelt als „★ … (dieser
+Router)“. Ab 2.3 hat **jeder Router eine eigene Registerkarte** mit dem,
 was er an seinem Standort empfängt – Ergebnisse verschiedener Router werden
 nicht mehr zusammengeführt. Router ohne Scan-Daten werden ausgeblendet; ein
 Hinweis nennt sie. Netze, die `scan.max_age_sec` lang nicht mehr gesehen
@@ -148,6 +162,57 @@ sie werden nicht gespeichert, nur im Arbeitsspeicher gehalten. Auf der
 Seite erscheinen SSID, Signal und Kanal (im Spektrum gut sichtbar), aber
 keine BSSIDs.
 
+### Kanalplan
+
+Aus den Scans aller Router und den Mesh-Verbindungen errechnet der Dienst
+eine **gemeinsame Kanalempfehlung** (Panel „Kanalplan“), als Tabelle
+„Router/Gruppe · Band · aktuell · empfohlen · Begründung“:
+
+- **Einheiten:** je Band jeder Router mit eigenem AP bzw. Mesh-Interface.
+  Router, die über 802.11s (auch mit batman-adv darüber) verbunden sind,
+  bilden eine **Mesh-Gruppe** mit gemeinsamem Kanal. Messpunkte liefern nur
+  Daten.
+- **Kandidaten:** 2,4 GHz Kanal 1/6/11; 5 GHz je nach Kanalbreite 80-MHz-
+  Blöcke (36/52/100/116/132/149), 40-MHz-Paare oder Einzelkanäle – nur, was
+  alle Router der Einheit unterstützen.
+- **Bewertung:** fremde Netze am Standort jedes Routers (Anzahl ×
+  Signalstärke) + eigene Router, die sich auf überlappendem Kanal hören +
+  Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher, Radar unterbricht das
+  Mesh) − kleiner Bonus für den aktuellen Kanal. Alle Kombinationen werden
+  durchgerechnet (bei vielen Routern schrittweise verbessert).
+- Liegen von einem Router keine Scan-Daten vor (reiner AP mit
+  `scan.trigger = clients`), ist unbekannt, ob er andere eigene Router hört;
+  dann verteilt der Plan eigene Router vorsichtshalber auf verschiedene
+  Kanäle. Solange der rotierende Scan unvollständig ist, steht die Zeile als
+  „vorläufig“.
+
+Es ist **nur eine Empfehlung**, nichts wird automatisch umgestellt. Router
+einer Mesh-Gruppe müssen gleichzeitig umgestellt werden.
+
+### Verbindungen zwischen den Routern
+
+Alle `links.interval_sec` Sekunden (Standard 30, 0 = aus) fragt der Dienst
+je Router ab (nur Rolle „Access Point“):
+
+- **batman-adv:** Nachbarn (`batctl n`) mit Durchsatz (BATMAN_V) und die
+  besten Wege (`batctl o`) – **durchgezogen** = aktuell genutzter Weg,
+  **gestrichelt** = möglicher Weg. Grün = über Funk (802.11s), orange =
+  über Kabel (z. B. `eth1.10`).
+- **802.11s** ohne batman-adv: Mesh-Peers aus `iw dev <mesh-if> station dump`
+  (Signal, Rate), blau.
+- **LAN:** Aus der Weiterleitungstabelle der Bridge
+  (`/sys/class/net/<br>/brforward`) ergibt sich, welche anderen Router hinter
+  welchem Kabel-Port erreichbar sind; grau. Hängen mehrere Router hinter
+  einem Port (Switch), endet die Linie an einem Kartenpunkt „Switch“ (LuCI:
+  Router → Weitere Kartenpunkte; `config.json`: `map_nodes`), ohne Eintrag an
+  einem gedachten Punkt „LAN/Switch“.
+
+Linienstärke = Durchsatz bzw. Linkgeschwindigkeit. Die Linien lassen sich
+unter der Karte ausblenden. Benötigt keine Zusatzpakete auf den Routern
+(`batctl` nur, wo batman-adv läuft). Aus der Bridge-Tabelle behält der
+Dienst nur die MAC-Adressen anderer Router; Client-MACs werden sofort
+verworfen.
+
 ### MQTT-Topics
 
 Mit gesetztem `mqtt.broker` sendet der Dienst alle
@@ -171,6 +236,9 @@ Mit gesetztem `mqtt.broker` sendet der Dienst alle
 | `<base>/<router>/util/<band>/rx_own`, `…/rx_other` | Empfang eigener Geräte / übriger WLANs, % (Treiber ohne BSS-Empfangszeit) |
 | `<base>/<router>/scan/<band>/recommendation` | WLAN-Scan dieses Routers: Kanalempfehlung, z. B. `Kanal 6` |
 | `<base>/<router>/scan/<band>/networks` | WLAN-Scan dieses Routers: Anzahl Netze je Kanal als JSON `{"Kanal": [eigene, fremde]}`, z. B. `{"1":[1,3],…}` |
+| `<base>/<router>/plan/<band>/channel` | Kanalplan: empfohlener Kanal bzw. Block, z. B. `6` oder `36-48` |
+| `<base>/<router>/plan/<band>/change` | Kanalplan: `1` = Wechsel empfohlen, `0` = beibehalten |
+| `<base>/<router>/link/<gegenstelle>/<art>` | Verbindung: Durchsatz bzw. Linkgeschwindigkeit in Mbit/s (`lan`, `bat-wifi`, `bat-lan`, `mesh`) |
 
 `<band>` ist `2g`, `5g` oder `6g`. Hat ein Router zwei Funkkarten im
 selben Band, steht dort stattdessen der Name der Funkkarte (`phy0`,
@@ -246,6 +314,10 @@ Arbeitsspeicher des Dienstes liegen:
   Die Seite zeigt sie sichtbar im Spektrum, aber keine BSSIDs. Ein
   Netzname kann trotzdem auf eine Person schließen lassen (z. B.
   „Familie Müller“).
+- **Verbindungen zwischen den Routern:** Aus der Weiterleitungstabelle der
+  Router-Bridges (enthält auch Client-MACs) behält der Dienst sofort nur die
+  MAC-Adressen anderer Router; batman-adv- und 802.11s-Daten betreffen nur
+  Router.
 
 **Aufbewahrung:** Standardmäßig löscht `privacy.retention_days` (7 Tage,
 in LuCI unter „Datenschutz“ einstellbar) alle gerätebezogenen Daten (MAC,
@@ -318,7 +390,7 @@ verbindet** – nicht nur die Person, die das Dashboard betreibt.
 - Außerhalb eines rein privaten Haushalts vorab rechtlichen Rat einholen
   (Datenschutzbeauftragte/r, Anwalt/Anwältin).
 
-### Technische Schutzmaßnahmen (Stand 2.2)
+### Technische Schutzmaßnahmen (Stand 3.0)
 
 - **Speicherbegrenzung:** automatisches Löschen nach
   `privacy.retention_days`, sofortiges Löschen über `POST /api/erase`;
@@ -376,24 +448,24 @@ aktuellen Version (Architektur `all`, laufen auf jedem Target):
 
 | Datei | für |
 |---|---|
-| `mesh-roaming_2.3-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_2.3-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_2.3-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_2.3-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
+| `mesh-roaming_3.0-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.0-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.0-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.0-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
 
 ```sh
 # auf dem PC: Pakete auf den Router kopieren (-O: Dropbear hat kein SFTP)
-scp -O packages/*_2.3-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.0-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # auf dem Router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: Pakete unbeschädigt?
 apk update
-apk add --allow-untrusted ./mesh-roaming_2.3-r1_all.apk ./luci-app-mesh-roaming_2.3-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.0-r1_all.apk ./luci-app-mesh-roaming_3.0-r1_all.apk
 
 # bzw. auf dem Router (opkg, bis OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_2.3-r1_all.ipk ./luci-app-mesh-roaming_2.3-r1_all.ipk
+opkg install ./mesh-roaming_3.0-r1_all.ipk ./luci-app-mesh-roaming_3.0-r1_all.ipk
 ```
 
 Abhängigkeiten (`python3`, `python3-sqlite3`, `openssh-client-utils`,
@@ -502,9 +574,9 @@ PolyForm Noncommercial) und eigenen
 
 | Programm | Version | Anzeige |
 |---|---|---|
-| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 2.3 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
-| Raspberry-Pi-Variante (`src/`, `systemd/`) | 2.3 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
-| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 2.3-r1 | `apk info -v` bzw. `opkg list-installed` |
+| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.0 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
+| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.0 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
+| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.0-r1 | `apk info -v` bzw. `opkg list-installed` |
 | WLAN-Analyzer | 1.2.0 | Titelleiste, *Info*, `--version`, Dateieigenschaften der EXE |
 
 Änderungen je Version: [`CHANGELOG.md`](CHANGELOG.md). Alle Versionsangaben

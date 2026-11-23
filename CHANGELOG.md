@@ -2,6 +2,31 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.0 (Pakete 3.0-r1)
+
+- **Rotierender WLAN-Scan** (Issue #17): je Durchlauf und Funkkarte die
+  nächsten Kanäle (Standard 4) blockierend scannen und sofort auswerten.
+  Bisher wurden die Ergebnisse erst eine Minute später gelesen, als der
+  Kernel Netze auf fremden Kanälen schon vergessen hatte – deshalb zeigte
+  das Spektrum nur Netze aus dem eigenen Frequenzbereich. Fortschritt je
+  Band, Netze werden 15 min behalten (`scan.channels_per_cycle`,
+  `scan.max_age_sec` 900).
+- **Eigene Interfaces** eines Routers erscheinen in seiner Registerkarte
+  gestrichelt als „dieser Router“ und zählen als eigene Netze (keine
+  Meldung „kein eigenes Netz erkannt“ mehr auf reinen APs).
+- **Kanalplan** (Issue #17): gemeinsame Empfehlung für alle Router,
+  Mesh-Gruppen mit gemeinsamem Kanal, Bewertung aus fremden Netzen, eigenen
+  Routern, die sich hören, und DFS; mit Begründung, „vorläufig“ solange der
+  Scan unvollständig ist. Nur Empfehlung. MQTT `…/plan/<band>/channel` und
+  `…/change`.
+- **Verbindungen zwischen den Routern** (Issue #4): batman-adv (genutzte und
+  mögliche Wege, Durchsatz), 802.11s-Peers und LAN aus der Bridge-Tabelle als
+  Linien auf der Karte; Kartenpunkt „Switch“ (LuCI: Router → Weitere
+  Kartenpunkte, `map_nodes`). Client-MACs aus der Bridge-Tabelle werden
+  sofort verworfen. MQTT `…/link/<gegenstelle>/<art>`.
+- LuCI (Grundeinstellungen → WLAN-Scan): Kanäle je Durchlauf,
+  Abfrageintervall der Verbindungen (`links.interval_sec`).
+
 ### 2.3 (Pakete 2.3-r1)
 
 - **Nachbarkanäle je Router** (Issue #16): eine Registerkarte je Router mit

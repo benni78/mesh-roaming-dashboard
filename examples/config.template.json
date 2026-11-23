@@ -73,8 +73,17 @@
     "interval_sec": 60,
     "trigger": "clients",
     "own_ssids": [],
-    "max_age_sec": 300
+    "max_age_sec": 900,
+    "channels_per_cycle": 4
   },
+
+  "links": {
+    "interval_sec": 30
+  },
+
+  "map_nodes": [
+    {"id": "switch", "name": "Switch", "map_x": 450, "map_y": 560, "type": "switch"}
+  ],
 
   "routers": [
     {

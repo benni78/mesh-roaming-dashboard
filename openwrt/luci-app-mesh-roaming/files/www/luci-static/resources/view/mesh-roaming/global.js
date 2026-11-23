@@ -225,12 +225,29 @@ return view.extend({
 			'(z. B. von Access Points, die nicht im Dashboard eingetragen sind).');
 		o.depends({ scan_interval_sec: /^(?!0+$).*/ });
 
-		o = s.taboption('scan', form.Value, 'scan_max_age_sec', 'Netze vergessen nach (Sekunden)',
-			'Netze, die so lange von keinem Router mehr gesehen wurden, fallen aus der Auswertung.');
-		o.datatype = 'range(30,3600)';
-		o.default = '300';
-		o.placeholder = '300';
+		o = s.taboption('scan', form.Value, 'scan_channels_per_cycle', 'Kanäle je Durchlauf',
+			'Rotierender Scan: Je Durchlauf und Funkkarte werden so viele Kanäle gescannt. Bei einem ' +
+			'Access Point verlässt die Funkkarte dafür kurz ihren Kanal (ca. 0,1 s je Kanal). Ein vollständiges ' +
+			'Bild entsteht nach (Anzahl Kanäle ÷ dieser Wert) Durchläufen.');
+		o.datatype = 'range(1,30)';
+		o.default = '4';
+		o.placeholder = '4';
 		o.depends({ scan_interval_sec: /^(?!0+$).*/ });
+
+		o = s.taboption('scan', form.Value, 'scan_max_age_sec', 'Netze vergessen nach (Sekunden)',
+			'Netze, die so lange von keinem Router mehr gesehen wurden, fallen aus der Auswertung. ' +
+			'Mindestens so lange wie eine volle Scan-Runde; der Dienst verlängert den Wert bei Bedarf selbst.');
+		o.datatype = 'range(30,7200)';
+		o.default = '900';
+		o.placeholder = '900';
+		o.depends({ scan_interval_sec: /^(?!0+$).*/ });
+
+		o = s.taboption('scan', form.Value, 'links_interval_sec', 'Verbindungen abfragen alle (Sekunden)',
+			'Wie oft die Verbindungen zwischen den Routern (LAN, batman-adv, 802.11s) für die Karte und ' +
+			'den Kanalplan abgefragt werden. 0 = aus.');
+		o.datatype = 'uinteger';
+		o.default = '30';
+		o.placeholder = '30';
 
 		return m.render().then(L.bind(mrcommon.withHints, mrcommon, versions));
 	}
