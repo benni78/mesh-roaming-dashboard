@@ -2,6 +2,28 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.5 (Pakete 3.5-r1)
+
+Datenschutz (Issue #3):
+
+- **Passwort für das Dashboard** (`http.password`, LuCI: Allgemein):
+  HTTP-Anmeldung für Live-Seite, `/data.json`, `/config.json` und die
+  POST-Schnittstellen; `/api/status` für LuCI bleibt offen. Erklärung zur
+  Bind-Adresse in LuCI (Standard bleibt `0.0.0.0`).
+- **Frist für die anonyme Statistik** (`privacy.stats_retention_days`,
+  Standard 365 Tage, 0 = unbegrenzt).
+- **Sperrliste (Opt-out):** Geräte nie erfassen – in der Live-Seite
+  („Nicht mehr erfassen“, Übersicht → „Nicht erfasst“) oder in LuCI
+  (`privacy.ignore_macs`); neue Knöpfe „Daten löschen“ im Gerätedetail,
+  `POST /api/optout`.
+- **MQTT:** Schalter `mqtt.clients_per_router` (aus = nur
+  `<base>/clients_total`), neues Topic `<base>/clients_total`; Hinweise zur
+  Aufbewahrung in InfluxDB (LuCI, Raspberry-Pi-Anleitung).
+- **SSH:** Warnung beim Start, wenn der Schlüssel für andere lesbar ist;
+  Anleitung, den Schlüssel in `authorized_keys` einzuschränken
+  (`no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`, mit
+  Dropbear getestet).
+
 ### 3.4 (Pakete 3.4-r1)
 
 - **LAN-Verbindungen als Sammelschiene** (Issue #21): auf der Karte laufen

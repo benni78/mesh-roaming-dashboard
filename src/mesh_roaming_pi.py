@@ -53,9 +53,11 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.4"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
+__version__ = "3.5"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
 
+import base64
 import errno
+import hmac
 import json
 import os
 import re
@@ -99,7 +101,11 @@ DEFAULT_CONFIG = {
         "control_persist": "60s",
     },
     "polling": {"interval_sec": 1},
-    "http": {"bind": "0.0.0.0", "port": 8765},
+    # 'password' (#3): optionaler Zugangsschutz (HTTP Basic Auth, beliebiger
+    # Benutzername) fuer Live-Seite, /data.json, /config.json und die
+    # POST-Schnittstellen. /api/status (nur Erreichbarkeit, fuer LuCI) bleibt
+    # offen. Leer/None = keine Anmeldung.
+    "http": {"bind": "0.0.0.0", "port": 8765, "password": None},
     "storage": {
         "db_path": "/var/lib/mesh-roaming/state.db",
         "runtime_dir": "/run/mesh-roaming",
@@ -133,9 +139,16 @@ DEFAULT_CONFIG = {
     # personenbezogenes Datum im Sinne der DSGVO ist - diese darf und soll
     # fuer Langzeit-Trendanalysen unbegrenzt aufbewahrt werden, auch nachdem
     # die zugehoerigen Rohdaten laengst geloescht sind.
+    # "stats_retention_days" (#3): auch die anonyme Statistik nur begrenzt
+    # aufbewahren - in kleinen Haushalten laesst sie sich auf Personen
+    # zurueckfuehren (0 = unbegrenzt). "ignore_macs": Sperrliste (Opt-out) -
+    # diese Geraete werden nie erfasst; weitere lassen sich in der
+    # Weboberflaeche hinzufuegen (in der Datenbank gespeichert).
     "privacy": {
         "retention_days": 7,
         "anonymous_stats_enabled": True,
+        "stats_retention_days": 365,
+        "ignore_macs": [],
     },
     "signal": {
         "min_dbm": -90,
@@ -218,6 +231,10 @@ DEFAULT_CONFIG = {
         "tls_cafile": None,
         "tls_capath": "/etc/ssl/certs",
         "tls_insecure": False,
+        # False (#3): nur die Gesamtzahl der Clients senden
+        # (<base>/clients_total), nicht je Router - sonst zeigt die Zeitreihe
+        # in openHAB/InfluxDB, wann in welchem Raum jemand war.
+        "clients_per_router": True,
     },
 }
 
@@ -319,6 +336,10 @@ CONTROL_PERSIST = "60s"
 POLL_INTERVAL_SEC = 1.0
 HTTP_BIND = "0.0.0.0"
 HTTP_PORT = 8765
+HTTP_PASSWORD = None
+STATS_RETENTION_MS = 365 * 86400_000
+IGNORE_MACS = set()
+MQTT_CLIENTS_PER_ROUTER = True
 DB_PATH = "/var/lib/mesh-roaming/state.db"
 RUNTIME_DIR = "/run/mesh-roaming"
 HTML_PATH = ""
@@ -683,6 +704,41 @@ def convert_router_output(lines):
             survey[phy]["stations"] = stations
 
     return router_result, names, ips, survey
+
+
+def filter_ignored(router_result, names, ips, survey, ignored):
+    """Sperrliste (#3): Daten gesperrter Geraete verwerfen, bevor sie
+    gespeichert oder ausgewertet werden (Clients, usteer, DHCP/ARP, Stationen
+    der Kanalauslastung)."""
+    if not ignored:
+        return
+    for bucket in (router_result.get("ssids") or {}).values():
+        clients = bucket.get("clients") or {}
+        for mac in [m for m in clients if m.lower() in ignored]:
+            del clients[mac]
+    raw = router_result.get("usteer_raw")
+    if isinstance(raw, dict):
+        for mac in [m for m in raw if str(m).lower() in ignored]:
+            del raw[mac]
+    for d in (names, ips):
+        for mac in [m for m in d if m.lower() in ignored]:
+            del d[mac]
+    for s in (survey or {}).values():
+        st = s.get("stations") or {}
+        for key in [k for k in st if k.split("|")[-1].lower() in ignored]:
+            del st[key]
+
+
+def check_ssh_key_permissions():
+    """#3: Wer den SSH-Schluessel hat, hat die Router (root). Warnen, wenn
+    er fuer andere lesbar ist (ssh selbst verweigert ihn dann ohnehin)."""
+    try:
+        mode = os.stat(SSH_KEY).st_mode & 0o777
+    except (OSError, TypeError):
+        return
+    if os.name == "posix" and mode & 0o077:
+        print("WARNUNG: SSH-Schluessel %s hat die Rechte %o - nur fuer den Dienst lesbar machen: chmod 600 %s"
+              % (SSH_KEY, mode, SSH_KEY), file=sys.stderr, flush=True)
 
 
 # ---- WLAN-Scan: Auslastung der Nachbarkanaele (#13) ----------------------
@@ -1607,6 +1663,9 @@ class MeshState:
         #   "by_band": {"<band>": {"signal_sum": f, "signal_n": n}},
         # }}}
         self.stats = store.get_json("stats_hourly", {})
+        # Sperrliste aus der Weboberflaeche (#3); dazu IGNORE_MACS aus der
+        # Konfiguration
+        self.optout = {m for m in store.get_json("optout_macs", []) if MAC_RE.match(m)}
         self._stats_dirty = False
         self._last_prune_ms = 0
         # Kanalauslastung - rein im RAM, bewusst NICHT persistiert: es
@@ -1779,11 +1838,20 @@ class MeshState:
         # eine Anzeige-/Anzahlgrenze wie LOG_MAX. self.stats ist davon
         # bewusst ausgenommen: keine MAC-Adresse enthalten, also kein
         # personenbezogenes Datum, s. DEFAULT_CONFIG["privacy"].
-        if RETENTION_MS <= 0:
-            return  # 0/negativ = Aufbewahrungsfrist bewusst deaktiviert
         if now_ms - self._last_prune_ms < _PRUNE_INTERVAL_MS:
             return
         self._last_prune_ms = now_ms
+        # Anonyme Statistik (#3): Stunden-Buckets aelter als
+        # "privacy.stats_retention_days" loeschen (0 = unbegrenzt)
+        if STATS_RETENTION_MS > 0 and self.stats:
+            first = _hour_bucket(now_ms - STATS_RETENTION_MS)
+            old = [k for k in self.stats if k < first]
+            if old:
+                for k in old:
+                    del self.stats[k]
+                self.store.set_json("stats_hourly", self.stats)
+        if RETENTION_MS <= 0:
+            return  # 0/negativ = Aufbewahrungsfrist bewusst deaktiviert
         cutoff = now_ms - RETENTION_MS
 
         before = len(self.log)
@@ -1802,6 +1870,43 @@ class MeshState:
             self.store.set_json("device_names", self.names)
             self.store.set_json("device_ips", self.ips)
             self.store.set_json("nicknames", self.nicknames)
+
+    def ignored_macs(self):
+        with self.lock:
+            return self.optout | IGNORE_MACS
+
+    def optout_list(self):
+        with self.lock:
+            return ([{"mac": m, "source": "config"} for m in sorted(IGNORE_MACS)]
+                    + [{"mac": m, "source": "web"} for m in sorted(self.optout - IGNORE_MACS)])
+
+    def set_optout(self, mac, ignore):
+        """Geraet nie mehr erfassen (#3) - loescht zugleich alle Daten - bzw.
+        wieder erfassen. Eintraege aus der Konfiguration (LuCI/config.json)
+        lassen sich nur dort entfernen."""
+        mac = mac.lower()
+        with self.lock:
+            if ignore:
+                self.optout.add(mac)
+            else:
+                if mac in IGNORE_MACS:
+                    raise ValueError("Eintrag stammt aus der Konfiguration (LuCI: Datenschutz -> Sperrliste)")
+                self.optout.discard(mac)
+            self.store.set_json("optout_macs", sorted(self.optout))
+            if ignore:
+                # aus dem aktuellen Stand nehmen, damit kein "Weg"-Ereignis
+                # (mit MAC) entsteht und die Karte es sofort nicht mehr zeigt
+                if self.last_seen.pop(mac, None) is not None:
+                    self.store.set_json("last_seen", self.last_seen)
+                for rr in self.routers.values():
+                    for bucket in ((rr or {}).get("ssids") or {}).values():
+                        (bucket.get("clients") or {}).pop(mac, None)
+                    raw = (rr or {}).get("usteer_raw")
+                    if isinstance(raw, dict):
+                        for k in [k for k in raw if str(k).lower() == mac]:
+                            del raw[k]
+        if ignore:
+            self.erase_device(mac)
 
     def erase_device(self, mac):
         # Sofort-Loeschung auf Zuruf fuer eine einzelne MAC-Adresse (Art. 17
@@ -2093,6 +2198,7 @@ class MeshState:
                 "names": {mac: n for mac, n in self.names.items() if mac in shown},
                 "nicknames": self.nicknames,
                 "log": self.log,
+                "optout": self.optout_list(),
                 "channelUtil": self.util_latest,
                 "meta": {
                     "generatedAt": int(max(self.generated_at.values()) * 1000) if self.generated_at else 0,
@@ -2551,6 +2657,7 @@ def router_worker(rid, ip, stop_event, local=False, role="ap"):
                 quelle = "lokaler Ausfuehrung" if local else "SSH-Antwort"
                 raise RuntimeError("Unvollstaendige %s (kein ===DONE===): %s" % (quelle, " | ".join(tail)))
             result, names, ips, survey = convert_router_output(lines)
+            filter_ignored(result, names, ips, survey, STATE.ignored_macs())
             STATE.update_router(rid, result, names, ips)
             STATE.update_survey(rid, survey)
         except subprocess.TimeoutExpired:
@@ -2720,8 +2827,10 @@ def mqtt_publisher(stop_event):
     while not stop_event.is_set():
         try:
             counts = STATE.client_counts_per_router()
-            for rid, n in counts.items():
-                publish("%s/%s/clients" % (MQTT_BASE_TOPIC, rid), str(n))
+            if MQTT_CLIENTS_PER_ROUTER:
+                for rid, n in counts.items():
+                    publish("%s/%s/clients" % (MQTT_BASE_TOPIC, rid), str(n))
+            publish("%s/clients_total" % MQTT_BASE_TOPIC, str(sum(counts.values())))
             publish("%s/roam_events_total" % MQTT_BASE_TOPIC, str(STATE.log_len()))
             for topic, value in util_mqtt_values(STATE.util_snapshot()):
                 publish("%s/%s" % (MQTT_BASE_TOPIC, topic), value)
@@ -2782,8 +2891,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self, path):
+        """Optionale Anmeldung (#3, HTTP Basic Auth, Benutzername beliebig).
+        /api/status (nur Erreichbarkeit der Router, fuer LuCI) bleibt offen."""
+        if not HTTP_PASSWORD or path == "/api/status":
+            return True
+        auth = self.headers.get("Authorization") or ""
+        if auth[:6].lower() == "basic ":
+            try:
+                _, _, pw = base64.b64decode(auth[6:].strip()).decode("utf-8").partition(":")
+            except Exception:
+                pw = None
+            if pw is not None and hmac.compare_digest(pw.encode("utf-8"), HTTP_PASSWORD.encode("utf-8")):
+                return True
+            time.sleep(1.0)  # Durchprobieren bremsen
+        body = "Anmeldung erforderlich".encode("utf-8")
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Mesh Roaming Dashboard", charset="UTF-8"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
+        if not self._authorized(path):
+            return
         if path in ("/", "/index.html"):
             try:
                 with open(HTML_PATH, "rb") as f:
@@ -2825,7 +2959,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
-        if path in ("/api/rename", "/api/erase") and not self._post_allowed():
+        if not self._authorized(path):
+            return
+        if path in ("/api/rename", "/api/erase", "/api/optout") and not self._post_allowed():
             self._send_json({"ok": False, "error": "Anfrage abgelehnt (Content-Type/Origin)"}, status=403)
             return
         if path == "/api/rename":
@@ -2855,6 +2991,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("ungueltige MAC-Adresse")
                 removed = STATE.erase_device(mac)
                 self._send_json({"ok": True, "removed_log_entries": removed})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+        elif path == "/api/optout":
+            # Sperrliste (#3): {"mac": ..., "ignore": true} = nie mehr erfassen
+            # (loescht zugleich alle Daten), false = wieder erfassen
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                mac = str(payload.get("mac", "")).lower().strip()
+                if not MAC_RE.match(mac):
+                    raise ValueError("ungueltige MAC-Adresse")
+                STATE.set_optout(mac, bool(payload.get("ignore", True)))
+                self._send_json({"ok": True})
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
         else:
@@ -2897,7 +3047,8 @@ def main():
     global USE_CONTROL_MASTER, CONTROL_PERSIST, POLL_INTERVAL_SEC
     global HTTP_BIND, HTTP_PORT, DB_PATH, RUNTIME_DIR, HTML_PATH, LOG_MAX
     global MQTT_BROKER, MQTT_PORT, MQTT_BASE_TOPIC, MQTT_PUBLISH_INTERVAL_SEC
-    global MQTT_USERNAME, MQTT_PASSWORD
+    global MQTT_USERNAME, MQTT_PASSWORD, MQTT_CLIENTS_PER_ROUTER
+    global HTTP_PASSWORD, STATS_RETENTION_MS, IGNORE_MACS
     global MQTT_TLS, MQTT_TLS_CAFILE, MQTT_TLS_CAPATH, MQTT_TLS_INSECURE
     global RETENTION_MS, STATS_ENABLED
 
@@ -2953,6 +3104,10 @@ def main():
     # ["privacy"] und MeshState._prune_expired() fuer Details.
     RETENTION_MS = int(CONFIG["privacy"]["retention_days"]) * 86400_000
     STATS_ENABLED = bool(CONFIG["privacy"]["anonymous_stats_enabled"])
+    STATS_RETENTION_MS = int(CONFIG["privacy"].get("stats_retention_days") or 0) * 86400_000
+    IGNORE_MACS = {str(m).strip().lower() for m in (CONFIG["privacy"].get("ignore_macs") or [])
+                   if MAC_RE.match(str(m).strip())}
+    HTTP_PASSWORD = CONFIG["http"].get("password") or None
 
     mqtt = CONFIG["mqtt"]
     MQTT_BROKER = mqtt.get("broker") or None
@@ -2965,6 +3120,8 @@ def main():
     MQTT_TLS_CAFILE = mqtt.get("tls_cafile") or None
     MQTT_TLS_CAPATH = mqtt.get("tls_capath") or "/etc/ssl/certs"
     MQTT_TLS_INSECURE = bool(mqtt.get("tls_insecure"))
+    MQTT_CLIENTS_PER_ROUTER = bool(mqtt.get("clients_per_router", True))
+    check_ssh_key_permissions()
 
     store = Store(DB_PATH)
     STATE = MeshState(store)

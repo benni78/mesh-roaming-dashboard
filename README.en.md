@@ -243,7 +243,8 @@ With `mqtt.broker` set, the service publishes every
 
 | Topic | Value |
 |---|---|
-| `<base>/<router>/clients` | number of connected clients (not for measuring points) |
+| `<base>/<router>/clients` | number of connected clients (not for measuring points; omitted with `mqtt.clients_per_router = false`) |
+| `<base>/clients_total` | sum of clients of all routers |
 | `<base>/roam_events_total` | entries in the event log |
 | `<base>/<router>/util/<band>/busy` | channel busy in total, % |
 | `<base>/<router>/util/<band>/own`, `…/foreign` | own / foreign use, % (drivers with BSS receive time) |
@@ -389,28 +390,54 @@ not only the person running the dashboard.
 
 - Inform everyone whose devices use the WiFi beforehand and obtain their
   consent where necessary – no secret monitoring.
-- Restrict access: the service has **no login**. Make port 8765 reachable
-  only from the trusted network, e.g. set `http.bind` (UCI `bind`) to the
-  LAN IP instead of `0.0.0.0` and keep guest/IoT networks out via the
-  firewall. For more protection put a reverse proxy with authentication in
-  front.
-- Keep retention as short as needed (`privacy.retention_days`); in small
-  households switch off the anonymous statistics if no long-term trends
-  are needed.
-- With MQTT, limit retention in openHAB/InfluxDB as well: the client count
-  per router ends up there permanently – and with it, when someone was in
-  which room.
+- Restrict access: set a **password** for the dashboard (`http.password`,
+  LuCI: Allgemein → "Passwort für das Dashboard") and make port 8765
+  reachable only from the trusted network (keep guest networks out via the
+  firewall; set `http.bind` to a fixed LAN IP only with a static address).
+- Keep retention as short as needed (`privacy.retention_days`,
+  `privacy.stats_retention_days`); in small households switch off the
+  anonymous statistics if no long-term trends are needed.
+- Anyone who does not want to be recorded goes on the **block list** (live
+  page: click the device → "Nicht mehr erfassen", or LuCI: Datenschutz →
+  Sperrliste).
+- With MQTT, limit retention in openHAB/InfluxDB as well (retention
+  policy) – or send only the total with `mqtt.clients_per_router = false`
+  instead of the client count per router (which shows when someone was in
+  which room).
 - Do without nicknames if an explicit link to persons should be avoided.
 - Add routers that should only measure the radio environment as a
   **measuring point**; no client data is queried from them.
 - Outside a purely private household, get legal advice beforehand (data
   protection officer, lawyer).
 
-### Technical safeguards (as of 3.0)
+### Technical safeguards (as of 3.5)
 
+- **Login (optional):** with `http.password` (UCI `http_password`) the
+  live page, `/data.json`, `/config.json` and all POST endpoints require an
+  HTTP login (any user name); failed attempts are slowed down.
+  `/api/status` (only router reachability, for LuCI) stays open. Without
+  HTTPS the password is only encoded – usually sufficient in your own LAN,
+  otherwise put a reverse proxy with TLS in front.
 - **Storage limitation:** automatic deletion after
-  `privacy.retention_days`, immediate deletion via `POST /api/erase`;
-  SQLite with `secure_delete`, deleted data does not remain in the file.
+  `privacy.retention_days`, the anonymous statistics after
+  `privacy.stats_retention_days` (default 365, 0 = unlimited); immediate
+  deletion via the live page (click the device → "Daten löschen") or
+  `POST /api/erase`; SQLite with `secure_delete`, deleted data does not
+  remain in the file.
+- **Block list (opt-out):** devices on the block list are never recorded –
+  their data is discarded right when it is fetched (clients, DHCP/ARP,
+  usteer, station times). Maintained in the live page ("Nicht mehr
+  erfassen", undo under "Übersicht → Nicht erfasst", `POST /api/optout`) or
+  in LuCI/`config.json` (`privacy.ignore_macs`). Note: smartphones often
+  use a random MAC address per WiFi network.
+- **SSH:** the service warns at startup if the key is readable by others.
+  On the routers restrict the key in `authorized_keys` (tested with
+  Dropbear on OpenWrt 23.05):
+  `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA…`
+  – so it cannot be used for tunnels or an interactive session.
+  `command="…"` does not fit because the service sends varying commands.
+  A router's host key is accepted on first contact
+  (`StrictHostKeyChecking=accept-new`) and verified afterwards.
 - **File permissions:** database, `config.json` (possibly with the MQTT
   password), `known_hosts` and the MQTT options file are readable by the
   service only (0600).
@@ -424,7 +451,8 @@ not only the person running the dashboard.
   `/api/erase` only accept `Content-Type: application/json` with a matching
   origin. Command line: `curl -H 'Content-Type: application/json' -d
   '{"mac":"aa:bb:cc:dd:ee:ff"}' http://<host>:8765/api/erase`.
-- **MQTT:** only sums and radio values (clients per router, length of the
+- **MQTT:** only sums and radio values (clients per router, or only the
+  total with `mqtt.clients_per_router = false`, length of the
   event log, channel utilization, neighbouring channels), no MAC addresses
   or device names. Credentials do not appear in the process list; TLS is
   possible and recommended for a broker outside the router/Pi.
@@ -432,16 +460,17 @@ not only the person running the dashboard.
 
 ### Known limitations
 
-- **No login:** anyone who can reach the port sees live which device is in
-  which room, and can rename devices or delete their data.
-- **Anonymous statistics:** kept indefinitely, traceable to individuals in
-  small households.
-- **Deleting a connected device:** `POST /api/erase` deletes the stored
-  data, but a device that is still connected is recorded again on the next
-  poll.
-- **Router access:** the service logs in to the routers via SSH as `root`.
-  Whoever has the key has the routers – keep the file readable by root only
-  (`chmod 600`).
+- **No login without a password:** if `http.password` is empty, anyone who
+  can reach the port sees live which device is in which room.
+- **No HTTPS:** the service itself only speaks HTTP; password and data
+  cross the LAN unencrypted.
+- **Router access:** the service logs in to the routers via SSH as `root`
+  (the queries need `ubus`, `iw` and the DHCP leases). Whoever has the key
+  has the routers – even with the restrictions above it can run any
+  command.
+- **Deleting without the block list:** "Daten löschen" or `POST /api/erase`
+  alone records a device that is still connected again on the next poll –
+  use "Nicht mehr erfassen" for that.
 
 This chapter is not legal advice; the assessment depends on the individual
 case (context of use, people affected, national law).
@@ -463,24 +492,24 @@ the current version (architecture `all`, run on any target):
 
 | File | for |
 |---|---|
-| `mesh-roaming_3.4-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.4-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.4-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.4-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
+| `mesh-roaming_3.5-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.5-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.5-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.5-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
 
 ```sh
 # on the PC: copy the packages to the router (-O: Dropbear has no SFTP)
-scp -O packages/*_3.4-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.5-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # on the router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: packages intact?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.4-r1_all.apk ./luci-app-mesh-roaming_3.4-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.5-r1_all.apk ./luci-app-mesh-roaming_3.5-r1_all.apk
 
 # or on the router (opkg, up to OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.4-r1_all.ipk ./luci-app-mesh-roaming_3.4-r1_all.ipk
+opkg install ./mesh-roaming_3.5-r1_all.ipk ./luci-app-mesh-roaming_3.5-r1_all.ipk
 ```
 
 The package manager fetches the dependencies (`python3`, `python3-sqlite3`,
@@ -587,9 +616,9 @@ own [third-party notices](tools/WlanAnalyzer/THIRD-PARTY-NOTICES.md).
 
 | Program | Version | Shown in |
 |---|---|---|
-| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.4 | `--version`, live page header, LuCI page title, `/config.json` |
-| Raspberry Pi variant (`src/`, `systemd/`) | 3.4 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
-| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.4-r1 | `apk info -v` or `opkg list-installed` |
+| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.5 | `--version`, live page header, LuCI page title, `/config.json` |
+| Raspberry Pi variant (`src/`, `systemd/`) | 3.5 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
+| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.5-r1 | `apk info -v` or `opkg list-installed` |
 | WLAN Analyzer | 1.2.0 | title bar, *Info*, `--version`, EXE file properties |
 
 Changes per version: [`CHANGELOG.md`](CHANGELOG.md). All version strings of

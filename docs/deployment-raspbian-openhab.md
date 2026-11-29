@@ -95,7 +95,12 @@ sudo -u mesh-roaming ssh-keygen -t ed25519 -f /etc/mesh-roaming/id_ed25519 -N ""
 Den öffentlichen Schlüssel (`id_ed25519.pub`) auf **jedem** Router an
 `/etc/dropbear/authorized_keys` (OpenWrt/Dropbear) bzw.
 `~/.ssh/authorized_keys` (OpenSSH) **anhängen** – nicht überschreiben,
-falls dort schon andere Schlüssel stehen.
+falls dort schon andere Schlüssel stehen. Am besten eingeschränkt, damit er
+sich nicht für Tunnel oder eine interaktive Sitzung nutzen lässt – die Zeile
+beginnt dann mit
+`no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ` und
+danach folgt der Schlüssel. Der private Schlüssel bleibt nur für den Dienst
+lesbar (`chmod 600`); sonst warnt der Dienst beim Start.
 
 ## 5. Dienst installieren und starten
 
@@ -169,6 +174,15 @@ der Neustart fehlt. Änderungen je Version: [`CHANGELOG.md`](../CHANGELOG.md).
   lässt sich in der `config.json` unter `map_nodes` eintragen.
 - Mit MQTT zusätzlich die Auslastungswerte je Router und Band, z. B. für
   openHAB → InfluxDB → Grafana (Topics: README, Abschnitt „MQTT-Topics“).
+  **Datenschutz:** InfluxDB speichert ohne Frist – eine Aufbewahrung
+  festlegen, z. B. InfluxDB 1.x
+  `CREATE RETENTION POLICY "30d" ON "openhab" DURATION 30d REPLICATION 1 DEFAULT`
+  bzw. bei InfluxDB 2.x die Bucket-Retention auf 30 Tage. Die Client-Anzahl
+  je Router (`<base>/<router>/clients`) zeigt, wann in welchem Raum jemand
+  war; mit `"mqtt": {"clients_per_router": false}` wird nur
+  `<base>/clients_total` gesendet.
+- Optional ein Passwort für das Dashboard: `"http": {"password": "…"}` in
+  der `config.json` (Anmeldung im Browser, Benutzername beliebig).
 - Client-Punkte: voller Punkt = 5 GHz, Ring = 2,4 GHz.
 
 ## Für ein weiteres Netz

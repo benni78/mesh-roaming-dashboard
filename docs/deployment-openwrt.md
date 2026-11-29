@@ -293,7 +293,15 @@ ssh-keygen -t ed25519 -f /etc/mesh-roaming/id_ed25519 -N ""
 ```
 
 Den öffentlichen Schlüssel (`id_ed25519.pub`) auf **jedem weiteren** Router
-an `/etc/dropbear/authorized_keys` **anhängen** (nicht überschreiben). Der
+an `/etc/dropbear/authorized_keys` **anhängen** (nicht überschreiben) –
+am besten eingeschränkt, damit er sich nicht für Tunnel oder eine
+interaktive Sitzung nutzen lässt:
+
+```sh
+echo "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat id_ed25519.pub)" >> /etc/dropbear/authorized_keys
+```
+
+Der
 Router, auf dem `mesh-roaming` selbst läuft, braucht sich nicht per SSH
 selbst zu erreichen – dafür ist der Router-Eintrag mit `local` markiert
 (LuCI: Flag „Dieser Router"; UCI: `option local '1'`).

@@ -18,7 +18,8 @@
 
   "http": {
     "bind": "0.0.0.0",
-    "port": 8765
+    "port": 8765,
+    "password": null
   },
 
   "storage": {
@@ -42,7 +43,9 @@
 
   "privacy": {
     "retention_days": 7,
-    "anonymous_stats_enabled": true
+    "anonymous_stats_enabled": true,
+    "stats_retention_days": 365,
+    "ignore_macs": []
   },
 
   "signal": {
@@ -151,6 +154,7 @@
     "tls": false,
     "tls_cafile": null,
     "tls_capath": "/etc/ssl/certs",
-    "tls_insecure": false
+    "tls_insecure": false,
+    "clients_per_router": true
   }
 }

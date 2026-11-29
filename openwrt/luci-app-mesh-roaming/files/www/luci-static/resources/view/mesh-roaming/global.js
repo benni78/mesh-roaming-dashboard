@@ -40,13 +40,23 @@ return view.extend({
 			'Erscheint im Seitenkopf des Dashboards.');
 		o.default = 'Mesh-Netzwerk';
 
-		o = s.taboption('general', form.Value, 'bind', 'Bind-Adresse');
+		o = s.taboption('general', form.Value, 'bind', 'Bind-Adresse',
+			'0.0.0.0 = auf allen Schnittstellen (die OpenWrt-Firewall blockt Zugriffe aus dem WAN). ' +
+			'Eine feste LAN-IP schränkt den Zugriff weiter ein, ist aber bei einem Router mit DHCP-Adresse ' +
+			'riskant: ändert sich die Adresse, startet der Dienst nicht mehr. Gast-/IoT-Netze per Firewall fernhalten.');
 		o.default = '0.0.0.0';
 		o.datatype = 'ipaddr';
 
 		o = s.taboption('general', form.Value, 'port', 'Port');
 		o.default = '8765';
 		o.datatype = 'port';
+
+		o = s.taboption('general', form.Value, 'http_password', 'Passwort für das Dashboard',
+			'Schützt Live-Seite, Gerätedaten und Löschen/Umbenennen (HTTP-Anmeldung, Benutzername beliebig). ' +
+			'Leer = keine Anmeldung: dann sieht jeder, der den Port erreicht, welches Gerät in welchem Raum ist. ' +
+			'Ohne HTTPS wird das Passwort nur kodiert, nicht verschlüsselt übertragen – im eigenen LAN in der ' +
+			'Regel ausreichend. Die Statusspalte in LuCI funktioniert weiter ohne Passwort.');
+		o.password = true;
 
 		o = s.taboption('general', form.Value, 'interval_sec', 'Abfrage-Intervall (Sekunden)');
 		o.default = '1';
@@ -70,16 +80,32 @@ return view.extend({
 		o = s.taboption('privacy', form.Flag, 'anonymous_stats_enabled',
 			'Anonyme Langzeit-Statistik fuehren',
 			'Fuehrt zusaetzlich eine stuendliche Zusammenfassung ohne MAC-' +
-			'Adresse (Ereignisanzahl + Ø-Signalstaerke je Router/Band) fort – ' +
-			'kein personenbezogenes Datum, darf auch nach Ablauf der ' +
-			'Aufbewahrungsfrist oben unbegrenzt fuer Trend-Analysen aufbewahrt ' +
-			'werden.');
+			'Adresse (Ereignisanzahl + Ø-Signalstaerke je Router/Band) fort. ' +
+			'In kleinen Haushalten laesst sie sich trotzdem auf einzelne Personen ' +
+			'zurueckfuehren – deshalb gilt die eigene Frist darunter.');
 		o.default = '1';
+
+		o = s.taboption('privacy', form.Value, 'stats_retention_days',
+			'Statistik aufbewahren (Tage)',
+			'Aeltere Stunden der anonymen Statistik werden automatisch geloescht. 0 = unbegrenzt.');
+		o.default = '365';
+		o.datatype = 'min(0)';
+		o.depends('anonymous_stats_enabled', '1');
+
+		o = s.taboption('privacy', form.DynamicList, 'ignore_mac', 'Sperrliste (nie erfassen)',
+			'MAC-Adressen von Geraeten, die das Dashboard nie erfasst (Opt-out): keine Anzeige, kein Log, ' +
+			'keine Speicherung. Geraete lassen sich auch in der Live-Seite sperren (Klick auf das Geraet → ' +
+			'„Nicht mehr erfassen“); diese stehen dort unter „Übersicht → Nicht erfasst“. Achtung: Smartphones ' +
+			'nutzen je WLAN oft eine zufaellige MAC-Adresse – die im WLAN verwendete eintragen.');
+		o.datatype = 'macaddr';
 
 		o = s.taboption('ssh', form.Value, 'ssh_user', 'SSH-Benutzer');
 		o.default = 'root';
 
-		o = s.taboption('ssh', form.Value, 'ssh_key_path', 'SSH-Key-Pfad');
+		o = s.taboption('ssh', form.Value, 'ssh_key_path', 'SSH-Key-Pfad',
+			'Wer diesen Schluessel hat, hat die Router. Datei nur fuer root lesbar halten (chmod 600) – der Dienst ' +
+			'warnt beim Start sonst im Systemlog. Auf den Routern den Schluessel in /etc/dropbear/authorized_keys ' +
+			'einschraenken: Zeile mit „no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty “ beginnen.');
 		o.default = '/etc/mesh-roaming/id_ed25519';
 
 		o = s.taboption('ssh', form.Value, 'ssh_connect_timeout_sec', 'Connect-Timeout (s)');
@@ -156,7 +182,15 @@ return view.extend({
 
 		o = s.taboption('mqtt', form.Value, 'mqtt_broker', 'Broker (optional)',
 			'Hostname oder IP-Adresse. Leer lassen, um MQTT zu deaktivieren. ' +
-			'Benoetigt mosquitto_pub (apk add mosquitto-client-ssl).');
+			'Benoetigt mosquitto_pub (apk add mosquitto-client-ssl). Datenschutz: openHAB/InfluxDB speichern ' +
+			'die Werte ohne Frist – dort eine Aufbewahrung festlegen (InfluxDB: Retention Policy bzw. ' +
+			'Bucket-Retention, z. B. 30 Tage).');
+
+		o = s.taboption('mqtt', form.Flag, 'mqtt_clients_per_router', 'Client-Anzahl je Router senden',
+			'An: <base>/<router>/clients je Router – die Zeitreihe zeigt dann, wann in welchem Raum jemand war. ' +
+			'Aus: nur <base>/clients_total (Summe aller Router).');
+		o.default = '1';
+		o.depends({ mqtt_broker: /.+/ });
 
 		o = s.taboption('mqtt', form.Value, 'mqtt_port', 'Port',
 			'Leer = Standardport (1883, mit TLS 8883).');

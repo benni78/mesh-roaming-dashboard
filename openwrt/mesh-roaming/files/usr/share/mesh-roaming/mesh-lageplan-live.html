@@ -130,6 +130,11 @@
   .detail-flag.low{background:rgba(101,112,119,0.18);color:var(--text-muted);}
   .detail-log-entry{font-size:11px;padding:3px 0;border-top:1px solid var(--panel-border);color:var(--text-secondary);}
   .detail-rename{margin-top:10px;width:100%;}
+  .detail-privacy{display:flex;gap:6px;margin-top:6px;}
+  .detail-privacy button{flex:1;font-size:11px;}
+  .optout-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;padding:3px 0;}
+  .optout-row .mono{font-family:var(--font-mono);color:var(--text-secondary);}
+  .optout-row button{font-size:10.5px;padding:1px 8px;}
 
   button{
     font-family:var(--font-display);font-weight:600;font-size:13px;letter-spacing:0.2px;
@@ -489,6 +494,7 @@
   var lastLinks = null;  // "links" aus /data.json (#4)
   var lastPlan = null;   // "plan" aus /data.json (#17)
   var MAP_NODES = [];    // weitere Kartenpunkte (z. B. Switch) aus /config.json
+  var optoutList = [];   // Sperrliste (#3): [{mac, source: "web"|"config"}]
   var VB_W = 900, VB_H = 600;   // Groesse des Lageplans (viewBox ohne LAN-Streifen)
   var LAN_STRIP = 46;           // #21: Streifen unter dem Plan fuer die LAN-Sammelschiene
   var showLinks = true;
@@ -609,6 +615,36 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac: mac, name: name || '' })
     }).catch(function(){ /* naechster Poll zeigt den tatsaechlichen Serverstand */ });
+  }
+
+  // Datenschutz (#3): Daten loeschen bzw. Geraet auf die Sperrliste setzen
+  function postPrivacy(url, body, okText){
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function(resp){ return resp.json().catch(function(){ return { ok:false, error:'HTTP '+resp.status }; }); })
+      .then(function(res){
+        if (!res.ok) { window.alert('Fehlgeschlagen: '+(res.error || 'unbekannter Fehler')); return; }
+        if (okText) window.alert(okText);
+        poll();
+      })
+      .catch(function(){ window.alert('Dienst nicht erreichbar.'); });
+  }
+  function eraseClient(mac){
+    if (!window.confirm('Alle gespeicherten Daten von '+mac+' löschen (Name, IP, Nickname, Ereignisse)?\n\n'+
+        'Ist das Gerät noch verbunden, wird es beim nächsten Abruf wieder erfasst – dafür „Nicht mehr erfassen“ wählen.')) return;
+    postPrivacy('/api/erase', { mac: mac }, 'Daten gelöscht.');
+  }
+  function optoutClient(mac){
+    if (!window.confirm(mac+' nie mehr erfassen?\n\nAlle gespeicherten Daten werden gelöscht, das Gerät erscheint nicht mehr '+
+        'auf der Karte und im Log. Rückgängig unter „Übersicht → Nicht erfasst“.')) return;
+    if (detailPanel) detailPanel.hidden = true;
+    selectedMac = null;
+    postPrivacy('/api/optout', { mac: mac, ignore: true }, null);
+  }
+  function optinClient(mac){
+    postPrivacy('/api/optout', { mac: mac, ignore: false }, null);
   }
 
   function promptRename(mac){
@@ -967,7 +1003,19 @@
         rows.push('<div class="summary-row"><span>'+ssidName+'</span><span class="n">'+n+'</span></div>');
       });
     }
+    // Sperrliste (#3)
+    if (optoutList.length) {
+      rows.push('<div class="summary-sub">Nicht erfasst (Sperrliste)</div>');
+      optoutList.forEach(function(o){
+        rows.push('<div class="optout-row"><span class="mono">'+escapeHtml(o.mac)+'</span>'+
+          (o.source === 'web' ? '<button type="button" data-optin="'+escapeHtml(o.mac)+'">wieder erfassen</button>'
+            : '<span class="label-sub">LuCI / config.json</span>')+'</div>');
+      });
+    }
     summaryList.innerHTML = rows.join('');
+    summaryList.querySelectorAll('[data-optin]').forEach(function(b){
+      b.addEventListener('click', function(){ optinClient(b.getAttribute('data-optin')); });
+    });
   }
 
   function relTime(ts){
@@ -1069,10 +1117,16 @@
     }
 
     rows.push('<button type="button" class="detail-rename" id="detailRenameBtn">Umbenennen</button>');
+    rows.push('<div class="detail-privacy"><button type="button" id="detailEraseBtn">Daten löschen</button>'+
+      '<button type="button" id="detailOptoutBtn">Nicht mehr erfassen</button></div>');
     detailBody.innerHTML = rows.join('');
     detailPanel.hidden = false;
     var renameBtn = document.getElementById('detailRenameBtn');
     if (renameBtn) renameBtn.addEventListener('click', function(){ promptRename(mac); });
+    var eraseBtn = document.getElementById('detailEraseBtn');
+    if (eraseBtn) eraseBtn.addEventListener('click', function(){ eraseClient(mac); });
+    var optoutBtn = document.getElementById('detailOptoutBtn');
+    if (optoutBtn) optoutBtn.addEventListener('click', function(){ optoutClient(mac); });
   }
 
   function hideDetail(){
@@ -1764,6 +1818,7 @@
       if (nicknames[mac] === localNicknameOverrides[mac]) delete localNicknameOverrides[mac];
     });
     eventLog = (raw && Array.isArray(raw.log)) ? raw.log : [];
+    optoutList = (raw && Array.isArray(raw.optout)) ? raw.optout : [];
     routerStatus = (raw && raw.meta && raw.meta.routerStatus) || {};
     lastChannelUtil = (raw && raw.channelUtil && typeof raw.channelUtil === 'object') ? raw.channelUtil : {};
     lastScan = (raw && raw.scan && typeof raw.scan === 'object') ? raw.scan : null;
@@ -1825,7 +1880,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '3.4'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '3.5'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

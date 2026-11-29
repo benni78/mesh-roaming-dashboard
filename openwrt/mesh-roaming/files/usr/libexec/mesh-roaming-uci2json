@@ -29,7 +29,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.4"  # MESH_ROAMING_VERSION
+__version__ = "3.5"  # MESH_ROAMING_VERSION
 
 import argparse
 import json
@@ -184,6 +184,7 @@ def build_config(sections):
         "http": {
             "bind": _str(g, "bind", "0.0.0.0"),
             "port": _int(g, "port", 8765),
+            "password": _str(g, "http_password", "") or None,
         },
         "storage": {
             "db_path": _str(g, "db_path", "/etc/mesh-roaming/state.db"),
@@ -202,6 +203,8 @@ def build_config(sections):
         "privacy": {
             "retention_days": _int(g, "retention_days", 7),
             "anonymous_stats_enabled": _bool(g, "anonymous_stats_enabled", True),
+            "stats_retention_days": _int(g, "stats_retention_days", 365),
+            "ignore_macs": [m.lower() for m in gl.get("ignore_mac", [])],
         },
         "signal": {
             "min_dbm": _int(g, "signal_min_dbm", -90),
@@ -250,6 +253,7 @@ def build_config(sections):
             "tls": _bool(g, "mqtt_tls", False),
             "tls_cafile": _str(g, "mqtt_tls_cafile", "") or None,
             "tls_insecure": _bool(g, "mqtt_tls_insecure", False),
+            "clients_per_router": _bool(g, "mqtt_clients_per_router", True),
         },
     }
 
@@ -276,7 +280,7 @@ def main(argv=None):
     if out_dir and not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
     tmp_path = args.out + ".tmp"
-    # 0600: die config.json kann das MQTT-Passwort enthalten.
+    # 0600: die config.json kann das MQTT- und das Dashboard-Passwort enthalten.
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
