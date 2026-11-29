@@ -134,9 +134,9 @@ without history):
   on the channel it uses (the same value as under channel utilization; for
   40/80 MHz on the primary channel). Values reported by other access points
   (BSS Load) are not shown.
-- **Recommendation** for this location: channel with the least use by
-  foreign networks, estimated from number and signal strength (2.4 GHz: 1,
-  6 or 11; 5 GHz: 80 MHz block, non-DFS preferred).
+- **Recommendation:** the channel from the [channel plan](#channel-plan)
+  for this router – so it takes mesh groups and the other own routers into
+  account (up to 3.0 a separate, simpler estimate for this location only).
 - **Own networks** are the SSIDs/BSSIDs of the configured access points and
   the network a measuring point (client interface) is connected to, plus
   `scan.own_ssids`. If no own network is detected in a band, the page says
@@ -149,12 +149,13 @@ The browser remembers the selected tab.
 
 | Value | Behaviour |
 |---|---|
-| `clients` (default) | client interfaces only (measuring points) – the WiFi client scans anyway, the connection is practically undisturbed |
-| `all` | access points as well (`ap-force`) – the radio briefly leaves its channel, connected devices notice a short pause |
+| `all` (default since 3.1) | access points as well (`ap-force`), rotating a few channels per cycle – the radio briefly leaves its channel (about 0.1 s per channel) |
+| `clients` | client interfaces only (measuring points) – pure access points then only show their own channel |
 | `off` | no active scanning, only evaluate existing results |
 
-A router that is only an access point usually reports no networks with
-`clients`; use a measuring point or choose `all`. SSIDs of foreign networks
+With `clients` a pure access point does not scan other channels; its tab
+then says so. When upgrading to 3.1 the previous default `clients` is
+switched to `all` once. SSIDs of foreign networks
 are identifiers broadcast publicly by access points, not device data; they
 are not stored, only kept in memory. The page shows SSID, signal and
 channel (clearly visible in the spectrum), but no BSSIDs.
@@ -166,21 +167,28 @@ From the scans of all routers and the mesh links the service computes a
 "router/group · band · current · recommended · reason":
 
 - **Units:** per band every router with its own AP or mesh interface.
-  Routers connected via 802.11s (also with batman-adv on top) form a
-  **mesh group** with a common channel. Measuring points only supply data.
+  Routers with the **same `mesh_id`** in the same band or an existing
+  802.11s/batman-adv radio link form a **mesh group** with a common channel
+  – even if the mesh link is currently down (the plan points this out).
+  Measuring points only supply data.
 - **Candidates:** 2.4 GHz channel 1/6/11; 5 GHz depending on the channel
   width 80 MHz blocks (36/52/100/116/132/149), 40 MHz pairs or single
   channels – only what all routers of the unit support.
 - **Rating:** foreign networks at each router's location (number × signal
   strength) + own routers hearing each other on an overlapping channel +
   penalty for DFS channels (higher for mesh groups, radar interrupts the
-  mesh) − a small bonus for the current channel. All combinations are
-  evaluated (improved step by step for many routers).
-- If there is no scan data from a router (pure AP with
-  `scan.trigger = clients`), it is unknown whether it hears other own
-  routers; the plan then spreads own routers over different channels as a
-  precaution. As long as the rotating scan is incomplete, the row is marked
-  "vorläufig" (preliminary).
+  mesh). All combinations are evaluated (improved step by step for many
+  routers).
+- **Stable (since 3.1):** a change is only recommended if the rating
+  improves by at least 0.8 points (about one foreign network at −60 dBm) –
+  compared with the **last recommended** assignment, so a new scan does not
+  flip the recommendation back and forth. After applying it, it stays as
+  long as the surroundings do not change noticeably.
+- As long as the rotating scan of a router of the unit is incomplete, the
+  row is marked "vorläufig" (preliminary) and **no change** is recommended.
+  If there is no scan data from a router, it is unknown whether it hears
+  other own routers; the plan then spreads own routers over different
+  channels as a precaution.
 
 It is **only a recommendation**, nothing is changed automatically. Routers
 of a mesh group must be switched at the same time.
@@ -228,7 +236,7 @@ With `mqtt.broker` set, the service publishes every
 | `<base>/<router>/util/<band>/driver` | WiFi driver, e.g. `ath9k`, `mt7915e` |
 | `<base>/<router>/util/<band>/own_sta` | own traffic measured via the connected devices, % |
 | `<base>/<router>/util/<band>/rx_own`, `…/rx_other` | received from own devices / other networks, % (drivers without BSS receive time) |
-| `<base>/<router>/scan/<band>/recommendation` | WiFi scan of this router: channel recommendation, e.g. `Kanal 6` |
+| `<base>/<router>/scan/<band>/recommendation` | channel recommendation for this router from the channel plan, e.g. `Kanal 6 beibehalten` |
 | `<base>/<router>/scan/<band>/networks` | WiFi scan of this router: number of networks per channel as JSON `{"channel": [own, foreign]}`, e.g. `{"1":[1,3],…}` |
 | `<base>/<router>/plan/<band>/channel` | channel plan: recommended channel or block, e.g. `6` or `36-48` |
 | `<base>/<router>/plan/<band>/change` | channel plan: `1` = change recommended, `0` = keep |
@@ -435,24 +443,24 @@ the current version (architecture `all`, run on any target):
 
 | File | for |
 |---|---|
-| `mesh-roaming_3.0-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.0-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.0-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.0-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
+| `mesh-roaming_3.1-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.1-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.1-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.1-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
 
 ```sh
 # on the PC: copy the packages to the router (-O: Dropbear has no SFTP)
-scp -O packages/*_3.0-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.1-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # on the router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: packages intact?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.0-r1_all.apk ./luci-app-mesh-roaming_3.0-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.1-r1_all.apk ./luci-app-mesh-roaming_3.1-r1_all.apk
 
 # or on the router (opkg, up to OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.0-r1_all.ipk ./luci-app-mesh-roaming_3.0-r1_all.ipk
+opkg install ./mesh-roaming_3.1-r1_all.ipk ./luci-app-mesh-roaming_3.1-r1_all.ipk
 ```
 
 The package manager fetches the dependencies (`python3`, `python3-sqlite3`,
@@ -559,9 +567,9 @@ own [third-party notices](tools/WlanAnalyzer/THIRD-PARTY-NOTICES.md).
 
 | Program | Version | Shown in |
 |---|---|---|
-| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.0 | `--version`, live page header, LuCI page title, `/config.json` |
-| Raspberry Pi variant (`src/`, `systemd/`) | 3.0 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
-| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.0-r1 | `apk info -v` or `opkg list-installed` |
+| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.1 | `--version`, live page header, LuCI page title, `/config.json` |
+| Raspberry Pi variant (`src/`, `systemd/`) | 3.1 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
+| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.1-r1 | `apk info -v` or `opkg list-installed` |
 | WLAN Analyzer | 1.2.0 | title bar, *Info*, `--version`, EXE file properties |
 
 Changes per version: [`CHANGELOG.md`](CHANGELOG.md). All version strings of

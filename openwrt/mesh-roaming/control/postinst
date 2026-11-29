@@ -7,6 +7,22 @@
 # "Command failed: ubus call service delete ... (Not found)".
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
+# 3.1 (#20): Der bisherige Standard "Aktiv scannen auf: Nur Client-
+# Interfaces" liess reine Access Points nie andere Kanaele scannen - einmalig
+# auf "Alle Interfaces" umstellen (config_version merkt sich das).
+if [ "$(uci -q get mesh-roaming.main)" = "global" ]; then
+	cv=$(uci -q get mesh-roaming.main.config_version)
+	case "$cv" in ''|*[!0-9]*) cv=0 ;; esac
+	if [ "$cv" -lt 31 ]; then
+		if [ "$(uci -q get mesh-roaming.main.scan_trigger)" = "clients" ]; then
+			uci set mesh-roaming.main.scan_trigger=all
+			logger -t mesh-roaming "WLAN-Scan: 'Aktiv scannen auf' auf 'Alle Interfaces' umgestellt (neuer Standard 3.1)"
+		fi
+		uci set mesh-roaming.main.config_version=31
+		uci commit mesh-roaming
+	fi
+fi
+
 # Ohne einen einzigen Router den eigenen als Standard eintragen (#8) -
 # deckt Erstinstallation und Upgrades bestehender Installationen ab. Im
 # Image-Build uebernimmt das das Init-Skript beim ersten Start.

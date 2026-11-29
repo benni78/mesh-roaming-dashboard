@@ -74,7 +74,7 @@
 
   "scan": {
     "interval_sec": 60,
-    "trigger": "clients",
+    "trigger": "all",
     "own_ssids": [],
     "max_age_sec": 900,
     "channels_per_cycle": 4

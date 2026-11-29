@@ -53,7 +53,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.0"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
+__version__ = "3.1"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
 
 import errno
 import json
@@ -179,7 +179,7 @@ DEFAULT_CONFIG = {
     # gesehen wurden, fallen heraus.
     "scan": {
         "interval_sec": 60,
-        "trigger": "clients",
+        "trigger": "all",
         "own_ssids": [],
         "max_age_sec": 900,
         # rotierender Scan (#17): je Durchlauf und Funkkarte so viele Kanaele
@@ -293,7 +293,7 @@ AP_IFNAMES = []
 UTIL_WINDOW_SEC = 10.0
 REMOTE_CMDS = {}      # Rolle -> Befehlszeile (s. build_remote_cmd)
 SCAN_INTERVAL_SEC = 60.0
-SCAN_TRIGGER = "clients"
+SCAN_TRIGGER = "all"
 SCAN_PER_CYCLE = 4
 SCAN_OWN_SSIDS = set()
 SCAN_MAX_AGE_SEC = 900.0
@@ -694,13 +694,15 @@ SCAN_GREP = ("^BSS |freq:|signal:|last seen:|SSID:|DS Parameter set|operation:|"
              "center freq segment|station count|channel utili")
 
 
-def build_scan_cmd(trigger="clients", cycle=0, per_cycle=4):
+def build_scan_cmd(trigger="all", cycle=0, per_cycle=4):
     """Scan-Kommando fuer einen Durchlauf (#17).
 
     Vorher meldet der Router seine eigenen Interfaces:
       OWNAP   <bssid> <freq> <breite> <center1> <ssid>   (AP-Interfaces)
       OWNMESH <mac> <freq> <breite> <center1> <ifname>  (802.11s)
       OWNSSID <ssid>                                    (Client verbunden mit)
+      UCIW wireless.<sektion>.<option>='<wert>'         (#20: nur mode, mesh_id,
+                         device, disabled, band, hwmode, channel - keine Schluessel)
     Dann je Funkkarte ein Interface (Client vor AP; Mesh-Interfaces scannen
     nicht): die unterstuetzten, nicht deaktivierten Kanaele (FREQS) und davon
     die naechsten 'per_cycle' ('cycle' zaehlt die Durchlaeufe je Router).
@@ -739,9 +741,16 @@ def build_scan_cmd(trigger="clients", cycle=0, per_cycle=4):
         "S=$(echo $F | tr ' ' '\\n' | awk -v c=%d -v k=%d '{a[NR-1]=$1} END{n=NR; if(!n) exit; "
         "s=(c*k)%%n; for(j=0;j<k && j<n;j++) printf \"%%s \", a[(s+j)%%n]}')"
     ) % (int(cycle), int(per_cycle))
+    # Mesh-Konfiguration (#20): Router mit gleicher mesh_id im gleichen Band
+    # bilden eine Mesh-Gruppe, auch wenn die Verbindung gerade nicht steht.
+    # Bewusst nur diese Optionen - Passwoerter/Schluessel verlassen den
+    # Router nicht.
+    uciw = ("uci -q show wireless 2>/dev/null | grep -E "
+            "'^wireless\\.[^.=]+\\.(mode|mesh_id|device|disabled|band|hwmode|channel)=' | sed 's/^/UCIW /'")
     return "; ".join([
         "echo ===SCAN-OWN===",
         own,
+        uciw,
         pick + " | while read p i t; do force=; " + active + "; " + freqs + "; "
         "echo \"===SCAN $p $i $t===\"; echo \"FREQS $F\"; "
         "if [ -n \"$act\" ] && [ -n \"$S\" ]; then echo \"SCANNED $S\"; "
@@ -773,10 +782,19 @@ def parse_scan_output(lines):
     nets = []
     own = {}
     info = {"self": [], "freqs": [], "scanned": []}
+    wireless = {}
     cur = None
     block = None   # aktueller Operation-Block ("HT", "VHT", "HE", ...)
     for raw in lines:
         s = raw.strip()
+        if s.startswith("UCIW "):
+            key, _, val = s[5:].partition("=")
+            parts = key.split(".")
+            if len(parts) == 3 and parts[0] == "wireless":
+                if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+                    val = val[1:-1].replace("'\\''", "'")
+                wireless.setdefault(parts[1], {})[parts[2]] = val
+            continue
         if s.startswith("OWNSSID "):
             # verbundenes Netz eines Client-Interfaces: SSID als eigen (der
             # Schluessel ist keine echte BSSID und passt nie auf ein Netz)
@@ -862,7 +880,40 @@ def parse_scan_output(lines):
         m = _SCAN_UTIL_RE.search(s)
         if m:
             cur["util_pct"] = round(int(m.group(1)) / 255 * 100, 1)
+    info["mesh_cfg"] = mesh_cfg_from_uci(wireless)
     return [n for n in nets if n["freq"] and n["signal"] is not None], own, info
+
+
+def _radio_band(dev):
+    """Band einer wifi-device-Sektion: band (ab 21.02), sonst hwmode/channel."""
+    band = (dev.get("band") or "").lower()
+    if band in ("2g", "5g", "6g", "60g"):
+        return band
+    hw = (dev.get("hwmode") or "").lower()
+    if hw:
+        return "5g" if "a" in hw.replace("11", "") else "2g"
+    ch = dev.get("channel") or ""
+    if ch.isdigit():
+        return "5g" if int(ch) > 14 else "2g"
+    return None
+
+
+def mesh_cfg_from_uci(wireless):
+    """Aktive 802.11s-Interfaces aus 'uci show wireless' (#20):
+    [{"band", "mesh_id"}]."""
+    out = []
+    for sec, o in wireless.items():
+        if o.get("mode") != "mesh" or not o.get("mesh_id") or o.get("disabled") == "1":
+            continue
+        dev = wireless.get(o.get("device") or "") or {}
+        if dev.get("disabled") == "1":
+            continue
+        band = _radio_band(dev)
+        if band:
+            item = {"band": band, "mesh_id": o["mesh_id"]}
+            if item not in out:
+                out.append(item)
+    return out
 
 
 def net_span(n):
@@ -1169,11 +1220,21 @@ def chans_text(chans):
     return str(chans[0]) if len(chans) == 1 else "%d–%d" % (chans[0], chans[-1])
 
 
-def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_data=lambda rid, band: True):
+# Mindestverbesserung der Bewertung fuer einen Wechselvorschlag (#20) -
+# etwa ein fremdes Netz mit -60 dBm oder zwei eigene Router, die sich mit
+# -77 dBm hoeren. Verglichen wird mit dem ZULETZT empfohlenen Kanal, damit
+# ein neuer Scan die Empfehlung nicht hin- und herkippt.
+PLAN_MIN_GAIN = 0.8
+
+
+def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_data=lambda rid, band: True,
+                         previous=None, min_gain=PLAN_MIN_GAIN):
     """Gemeinsamer Kanalplan je Band.
 
     units: [{"key", "band", "members": [rid], "names", "mesh": bool,
-             "mesh_ids", "width", "current": [kanaele]}]
+             "mesh_ids", "width", "current": [kanaele],
+             "unlinked": [namen ohne aufgebaute Mesh-Verbindung],
+             "passive": [namen ohne aktiven Scan]}]
     foreign_at(rid, band) -> [(lo, hi, signal)] fremde Netze am Standort
     hearing(rid_a, rid_b, band) -> staerkstes Signal (dBm), mit dem a eigene
              Netze von b in diesem Band empfaengt, oder None
@@ -1182,10 +1243,14 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
     has_data(rid, band) -> ob von diesem Router Scan-Daten im Band vorliegen;
              fehlen sie, ist unbekannt, ob er andere eigene Router hoert -
              dann werden eigene Router vorsichtshalber getrennt (Abschlag).
+    previous: {unit-key: [kanaele]} zuletzt empfohlen (Hysterese, #20)
     Bewertung je Kombination: fremde Netze an jedem Standort (Anzahl x
     Signal) + eigene Router, die sich auf ueberlappendem Kanal hoeren +
-    DFS-Abschlag (Mesh hoeher) - kleiner Bonus fuer den aktuellen Kanal.
+    DFS-Abschlag (Mesh hoeher). Ein Wechsel wird nur empfohlen, wenn er die
+    Bewertung um mindestens 'min_gain' verbessert, und erst, wenn der Scan
+    aller Router der Einheit vollstaendig ist.
     """
+    previous = previous if previous is not None else {}
     rows = []
     for band in ("2g", "5g"):
         bunits = [u for u in units if u["band"] == band]
@@ -1219,8 +1284,6 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                         cost += scan_signal_weight(sig)
             if band == "5g" and lo < DFS_HI and hi > DFS_LO:
                 cost += 2.0 if u["mesh"] else 0.5
-            if u["current"] and u["current"][0] in chans:
-                cost -= 0.3
             return cost
 
         def pair_cost(u, cu, v, cv):
@@ -1250,25 +1313,61 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
 
         if not bunits or any(not o for o in opts):
             continue
+        n = len(bunits)
         current = [next((c for c in o if u["current"] and u["current"][0] in c), o[0])
                    for u, o in zip(bunits, opts)]
+        incomplete = []
+        for u in bunits:
+            inc = []
+            for rid in u["members"]:
+                done, tot = progress(rid, band)
+                if tot and done < tot:
+                    inc.append("%d von %d" % (done, tot))
+            incomplete.append(inc)
+        # Bezugspunkt: zuletzt empfohlener Kanal (sofern noch Kandidat), sonst
+        # der aktuelle. Einheiten mit unvollstaendigem Scan bleiben fest.
+        anchor = []
+        for i, u in enumerate(bunits):
+            prev = previous.get(u["key"])
+            if incomplete[i] or not prev or prev not in opts[i]:
+                anchor.append(current[i])
+            else:
+                anchor.append(prev)
+        sopts = [[current[i]] if incomplete[i] else opts[i] for i in range(n)]
         combos = 1
-        for o in opts:
+        for o in sopts:
             combos *= len(o)
         if combos <= 20000:
             import itertools
-            best = min(itertools.product(*opts), key=total)
-            best = list(best)
+            # bei Gleichstand gewinnt die Kombination naeher am Bezugspunkt
+            best = list(min(itertools.product(*sopts),
+                            key=lambda a: (round(total(a), 6), sum(1 for x, y in zip(a, anchor) if x != y))))
         else:
-            best = list(current)
+            best = list(anchor)
             for _ in range(6):
                 changed = False
-                for i, o in enumerate(opts):
+                for i, o in enumerate(sopts):
                     cand = min(o, key=lambda c: total(best[:i] + [c] + best[i + 1:]))
-                    if cand != best[i]:
+                    if total(best[:i] + [cand] + best[i + 1:]) < total(best) - 1e-9:
                         best[i], changed = cand, True
                 if not changed:
                     break
+        # Hysterese (#20): Wechsel mit geringem Nutzen zuruecknehmen
+        held = set()
+        while True:
+            diff = [i for i in range(n) if best[i] != anchor[i]]
+            if not diff:
+                break
+            base = total(best)
+            gains = {i: total(best[:i] + [anchor[i]] + best[i + 1:]) - base for i in diff}
+            i = min(gains, key=gains.get)
+            if gains[i] >= min_gain:
+                break
+            best[i] = anchor[i]
+            held.add(i)
+        if best != anchor and total(anchor) - total(best) < min_gain:
+            held.update(i for i in range(n) if best[i] != anchor[i])
+            best = list(anchor)
 
         for i, u in enumerate(bunits):
             rec, cur = best[i], current[i]
@@ -1279,8 +1378,19 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
             ncur = sum(1 for rid in u["members"] for nlo, nhi, _ in foreign_at(rid, band)
                        if nlo < span(cur)[1] and nhi > span(cur)[0])
             if u["mesh"]:
-                reasons.append("Alle Router der Mesh-Gruppe müssen denselben Kanal nutzen.")
-            if change:
+                reasons.append("Mesh-Gruppe%s: alle Router müssen denselben Kanal nutzen und gleichzeitig "
+                               "umgestellt werden." % (" („%s“)" % "“, „".join(u["mesh_ids"]) if u.get("mesh_ids") else ""))
+                if u.get("unlinked"):
+                    reasons.append("Mesh-Verbindung von %s derzeit nicht aufgebaut – zählt wegen gleicher mesh_id "
+                                   "trotzdem zur Gruppe." % ", ".join(u["unlinked"]))
+            if incomplete[i]:
+                reasons.append("Noch kein Wechselvorschlag: Scan unvollständig (%s Kanälen) – erst mit vollständigem "
+                               "Bild wird ein Wechsel empfohlen." % ", ".join(incomplete[i]))
+                if u.get("passive"):
+                    reasons.append("%s scannt nicht aktiv (Grundeinstellungen → WLAN-Scan → „Aktiv scannen auf“)."
+                                   % ", ".join(u["passive"]))
+            elif change:
+                gain = total(best[:i] + [cur] + best[i + 1:]) - total(best)
                 reasons.append("Fremde Netze am Standort: %d auf %s, aktuell %d." % (nrec, chans_text(rec), ncur))
                 clo, chi = span(cur)
                 if band == "5g" and clo < DFS_HI and chi > DFS_LO and not (span(rec)[0] < DFS_HI and span(rec)[1] > DFS_LO):
@@ -1291,6 +1401,10 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                         _, s = pair_cost(u, cur, v, current[j])
                         if s is not None:
                             reasons.append("Überschneidet sich aktuell mit %s (%d dBm)." % (v["names"], s))
+                if gain > 0:
+                    reasons.append("Bewertung %s Punkte besser." % ("%.1f" % gain).replace(".", ","))
+            elif i in held:
+                reasons.append("Beibehalten – ein anderer Kanal wäre nur geringfügig besser (fremde Netze: %d)." % nrec)
             else:
                 reasons.append("Beibehalten – kein besserer Kanal (fremde Netze: %d)." % nrec)
             for j, v in enumerate(bunits):
@@ -1299,26 +1413,46 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                     if s is not None:
                         reasons.append("Hört %s auf überlappendem Kanal (%d dBm) – ohne Ausweichkanal." % (v["names"], s))
             unknown = [rid for rid in u["members"] if not has_data(rid, band)]
-            if unknown:
-                reasons.append("Keine Scan-Daten von %s in diesem Band – eigene Router werden vorsichtshalber auf "
-                               "verschiedene Kanäle verteilt (genauer mit WLAN-Scan „Alle Interfaces“)."
-                               % ", ".join(u["names"].split(", ")) if len(unknown) == len(u["members"]) else
-                               "Teilweise keine Scan-Daten – eigene Router vorsichtshalber getrennt.")
-            incomplete = []
-            for rid in u["members"]:
-                done, tot = progress(rid, band)
-                if tot and done < tot:
-                    incomplete.append("%d von %d" % (done, tot))
+            if unknown and not incomplete[i]:
+                reasons.append("Teilweise keine Scan-Daten – eigene Router vorsichtshalber getrennt.")
             rows.append({
                 "key": u["key"], "band": band, "members": u["members"], "names": u["names"],
-                "mesh": u["mesh"], "mesh_ids": u["mesh_ids"],
+                "mesh": u["mesh"], "mesh_ids": u.get("mesh_ids") or [],
                 "current": chans_text(u["current"]) if u["current"] else None,
                 "recommended": chans_text(rec), "change": change,
-                "preliminary": bool(incomplete),
-                "reason": " ".join(reasons) + (" Vorläufig: Scan noch unvollständig (%s Kanälen)."
-                                               % ", ".join(incomplete) if incomplete else ""),
+                "channels": list(rec),
+                "preliminary": bool(incomplete[i]),
+                "reason": " ".join(reasons),
             })
     return rows
+
+
+def apply_plan_recommendations(scan, plan):
+    """Die "Empfehlung" je Router und Band (Registerkarten, MQTT
+    .../scan/<band>/recommendation) kommt aus dem gemeinsamen Kanalplan (#20)
+    - so beruecksichtigt sie Mesh-Gruppen und andere eigene Router und
+    widerspricht dem Kanalplan nicht."""
+    by = {}
+    for row in (plan or {}).get("rows") or []:
+        for rid in row["members"]:
+            by[(rid, row["band"])] = row
+    for r in (scan or {}).get("routers") or []:
+        for band, data in (r.get("bands") or {}).items():
+            row = by.get((r["id"], band))
+            if row is None:
+                data["recommendation"] = {"text": "–", "channels": [], "change": False}
+                continue
+            txt = "Kanal " + row["recommended"]
+            if row.get("preliminary"):
+                txt = "noch offen (Scan unvollständig)"
+            elif row["change"]:
+                txt += " statt " + (row["current"] or "–")
+            else:
+                txt += " beibehalten"
+            if row["mesh"] and not row.get("preliminary"):
+                txt += " (Mesh-Gruppe)"
+            data["recommendation"] = {"text": txt, "channels": [] if row.get("preliminary") else row["channels"],
+                                      "change": bool(row["change"])}
 
 
 # ---- Persistenz (SQLite als einfacher JSON-Key/Value-Speicher) -----------
@@ -1414,7 +1548,10 @@ class MeshState:
         self.scan_freqs = {}     # rid -> Menge unterstuetzter Frequenzen
         self.scan_done = {}      # rid -> {freq: zeitpunkt aktiv gescannt}
         self.links = {}          # rid -> Verbindungsdaten (#4), Client-MACs verworfen
+        self.scan_meshcfg = {}   # rid -> [{"band", "mesh_id"}] aus der Konfiguration (#20)
+        self.scan_active = {}    # rid -> ob der letzte Scan aktiv Kanaele gescannt hat
         self._plan_cache = (None, None)
+        self._plan_prev = {}     # unit-key -> zuletzt empfohlene Kanaele (Hysterese, #20)
 
     @staticmethod
     def _flat_clients(router_result):
@@ -1854,6 +1991,7 @@ class MeshState:
         data["scan"] = self.scan_snapshot()
         data["links"] = self.links_snapshot()
         data["plan"] = self.plan_snapshot(data["links"])
+        apply_plan_recommendations(data["scan"], data["plan"])
         return data
 
     def _snapshot_core(self):
@@ -1916,6 +2054,9 @@ class MeshState:
                 self.scan_self[rid] = info["self"]
             if info.get("freqs"):
                 self.scan_freqs[rid] = set(info["freqs"])
+            if "mesh_cfg" in info:
+                self.scan_meshcfg[rid] = list(info["mesh_cfg"])
+            self.scan_active[rid] = bool(info.get("scanned"))
             done = self.scan_done.setdefault(rid, {})
             for f in info.get("scanned") or []:
                 done[f] = now
@@ -1990,6 +2131,7 @@ class MeshState:
 
         with self.lock:
             progress = {rid: {b: self._progress(rid, b) for b in ("2g", "5g")} for rid in ROUTERS}
+            active = dict(self.scan_active)
         routers, hidden = [], []
         for rid, nets, key, cached, at, own_ch in work:
             name = ROUTERS[rid].get("name", rid)
@@ -2011,6 +2153,7 @@ class MeshState:
                 d["measured_channels"] = 1 if own and any(r["channel"] == own["channel"] for r in data["channels"]) else 0
                 done, total_ch = progress[rid][band]
                 d["progress"] = {"done": done, "total": total_ch} if total_ch else None
+                d["active"] = active.get(rid)
                 bands[band] = d
             routers.append({"id": rid, "name": name, "updated_at": int(at * 1000) if at else None,
                             "bands": bands})
@@ -2144,6 +2287,10 @@ class MeshState:
             own_ssids = {s.lower() for s in SCAN_OWN_SSIDS}
             for aps in self.scan_own_aps.values():
                 own_ssids.update((s or "").lower() for s in aps.values() if s)
+            meshcfg = {rid: list(self.scan_meshcfg.get(rid) or []) for rid in ROUTERS}
+            active = dict(self.scan_active)
+            have_links = set(self.links)
+            previous = dict(self._plan_prev)
         all_own = set().union(*own_bssids.values()) if own_bssids else set()
 
         # Einheiten: je Band jeder Router mit eigenem AP/Mesh, Mesh-Gruppen vereint
@@ -2154,9 +2301,19 @@ class MeshState:
                 x = parent[x]
             return x
 
+        linked = set()  # (rid, band) mit aufgebauter Mesh-/batman-Funkverbindung
         for e in links.get("edges") or []:
             if e["type"] in ("mesh", "bat-wifi") and e.get("band") and e["a"] in ROUTERS and e["b"] in ROUTERS:
                 parent[find((e["a"], e["band"]))] = find((e["b"], e["band"]))
+                linked.update(((e["a"], e["band"]), (e["b"], e["band"])))
+        # Gleiche mesh_id im gleichen Band = eine Mesh-Gruppe, auch wenn die
+        # Verbindung gerade nicht steht (#20): ein Kanalwechsel nur eines
+        # Routers wuerde das Mesh trennen.
+        for rid in ROUTERS:
+            if ROUTERS[rid].get("role") == "sensor":
+                continue
+            for mc in meshcfg.get(rid) or []:
+                parent[find((rid, mc["band"]))] = find(("mesh_id", mc["band"], mc["mesh_id"]))
         groups = {}
         for rid in ROUTERS:
             if ROUTERS[rid].get("role") == "sensor":
@@ -2164,17 +2321,22 @@ class MeshState:
             for band in ("2g", "5g"):
                 entries = [e for e in selfs[rid] if band_for_freq(e["freq"]) == band]
                 if entries:
-                    groups.setdefault(find((rid, band)), []).append((rid, entries))
+                    groups.setdefault(find((rid, band)), []).append((rid, band, entries))
         units = []
-        for (root_rid, band), members in groups.items():
+        for members in groups.values():
+            band = members[0][1]
             rids = sorted(m[0] for m in members)
-            entries = [e for _, es in members for e in es]
+            entries = [e for _, _, es in members for e in es]
             primary = next((e for e in entries if e["kind"] == "mesh"), entries[0])
-            mesh = len(rids) > 1 or any(e["kind"] == "mesh" for e in entries)
+            mesh = len(rids) > 1
+            name = lambda r: ROUTERS[r].get("name", r)
             units.append({
                 "key": "%s/%s" % ("+".join(rids), band), "band": band, "members": rids,
-                "names": ", ".join(ROUTERS[r].get("name", r) for r in rids), "mesh": len(rids) > 1,
-                "mesh_ids": links.get("mesh_ids") if mesh else [],
+                "names": ", ".join(name(r) for r in rids), "mesh": mesh,
+                "mesh_ids": sorted({mc["mesh_id"] for r in rids for mc in meshcfg.get(r) or []
+                                    if mc["band"] == band}) if mesh else [],
+                "unlinked": [name(r) for r in rids if mesh and r in have_links and (r, band) not in linked],
+                "passive": [name(r) for r in rids if active.get(r) is False],
                 "width": max((e.get("width") or 20) for e in entries),
                 "current": None,
                 "_primary": primary,
@@ -2207,11 +2369,13 @@ class MeshState:
         rows = compute_channel_plan(units, foreign_at, hearing,
                                     lambda rid, band: {f for f in freqs.get(rid, ()) if band_for_freq(f) == band},
                                     lambda rid, band: progress[rid][band],
-                                    lambda rid, band: progress[rid][band][0] > 0)
+                                    lambda rid, band: progress[rid][band][0] > 0,
+                                    previous=previous)
         sensors = [ROUTERS[r].get("name", r) for r in ROUTERS if ROUTERS[r].get("role") == "sensor"]
-        value = {"rows": rows, "sensors": sensors}
+        value = {"rows": rows, "sensors": sensors, "min_gain": PLAN_MIN_GAIN}
         with self.lock:
             self._plan_cache = (key, value)
+            self._plan_prev = {r["key"]: r["channels"] for r in rows}
         return value
 
     def util_snapshot(self):
@@ -2456,10 +2620,11 @@ def mqtt_publisher(stop_event):
             publish("%s/roam_events_total" % MQTT_BASE_TOPIC, str(STATE.log_len()))
             for topic, value in util_mqtt_values(STATE.util_snapshot()):
                 publish("%s/%s" % (MQTT_BASE_TOPIC, topic), value)
-            for topic, value in scan_mqtt_values(STATE.scan_snapshot()):
-                publish("%s/%s" % (MQTT_BASE_TOPIC, topic), value)
+            scan = STATE.scan_snapshot()
             links = STATE.links_snapshot()
-            for topic, value in plan_mqtt_values(STATE.plan_snapshot(links)) + link_mqtt_values(links):
+            plan = STATE.plan_snapshot(links)
+            apply_plan_recommendations(scan, plan)
+            for topic, value in scan_mqtt_values(scan) + plan_mqtt_values(plan) + link_mqtt_values(links):
                 publish("%s/%s" % (MQTT_BASE_TOPIC, topic), value)
         except Exception as e:
             # Fehler (falsches Passwort, Broker weg, Zertifikat ungueltig)
@@ -2646,7 +2811,7 @@ def main():
     REMOTE_CMDS = {role: build_remote_cmd(role) for role in ROLES}
     scan_cfg = CONFIG["scan"]
     SCAN_INTERVAL_SEC = float(scan_cfg.get("interval_sec") or 0)
-    trigger = scan_cfg.get("trigger") or "clients"
+    trigger = scan_cfg.get("trigger") or "all"
     if trigger not in ("off", "clients", "all"):
         raise SystemExit("Konfiguration %s: scan.trigger %r unbekannt (erlaubt: off, clients, all)"
                          % (CONFIG_PATH, trigger))

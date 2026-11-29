@@ -136,9 +136,9 @@ Verlauf):
   auf dem Kanal, auf dem er funkt (derselbe Wert wie unter
   „Kanalauslastung“, bei 40/80 MHz auf dem Primärkanal). Von anderen Access
   Points gemeldete Werte (BSS Load) werden nicht angezeigt.
-- **Empfehlung** für diesen Standort: Kanal mit der geringsten Belegung
-  durch fremde Netze, geschätzt aus Anzahl und Signalstärke (2,4 GHz: 1, 6
-  oder 11; 5 GHz: 80-MHz-Block, ohne DFS bevorzugt).
+- **Empfehlung:** der Kanal aus dem [Kanalplan](#kanalplan) für diesen
+  Router – berücksichtigt also Mesh-Gruppen und die anderen eigenen Router
+  (bis 3.0 eine eigene, einfachere Schätzung nur für diesen Standort).
 - **Eigene Netze** sind automatisch die SSIDs/BSSIDs der eingetragenen
   Access Points und das Netz, mit dem ein Messpunkt (Client-Interface)
   verbunden ist, dazu `scan.own_ssids`. Wird in einem Band kein eigenes Netz
@@ -151,12 +151,13 @@ Die gewählte Registerkarte merkt sich der Browser.
 
 | Wert | Verhalten |
 |---|---|
-| `clients` (Standard) | nur auf Client-Interfaces (Messpunkte) – dort scannt der WLAN-Client ohnehin, die Verbindung bleibt praktisch ungestört |
-| `all` | zusätzlich auf Access Points (`ap-force`) – die Funkkarte verlässt dafür kurz ihren Kanal, angemeldete Geräte merken eine kurze Pause |
+| `all` (Standard seit 3.1) | auch auf Access Points (`ap-force`), rotierend wenige Kanäle je Durchlauf – die Funkkarte verlässt dafür kurz ihren Kanal (ca. 0,1 s je Kanal) |
+| `clients` | nur auf Client-Interfaces (Messpunkte) – reine Access Points zeigen dann nur ihren eigenen Kanal |
 | `off` | nicht aktiv scannen, nur vorhandene Ergebnisse auswerten |
 
-Ein Router, der nur Access Point ist, liefert mit `clients` meist keine
-Netze; dafür einen Messpunkt nutzen oder `all` wählen. SSIDs fremder Netze
+Mit `clients` scannt ein reiner Access Point keine anderen Kanäle; seine
+Registerkarte weist dann darauf hin. Beim Upgrade auf 3.1 wird der bisherige
+Standard `clients` einmalig auf `all` umgestellt. SSIDs fremder Netze
 sind öffentlich ausgesendete Kennungen von Access Points, keine Gerätedaten;
 sie werden nicht gespeichert, nur im Arbeitsspeicher gehalten. Auf der
 Seite erscheinen SSID, Signal und Kanal (im Spektrum gut sichtbar), aber
@@ -169,22 +170,28 @@ eine **gemeinsame Kanalempfehlung** (Panel „Kanalplan“), als Tabelle
 „Router/Gruppe · Band · aktuell · empfohlen · Begründung“:
 
 - **Einheiten:** je Band jeder Router mit eigenem AP bzw. Mesh-Interface.
-  Router, die über 802.11s (auch mit batman-adv darüber) verbunden sind,
-  bilden eine **Mesh-Gruppe** mit gemeinsamem Kanal. Messpunkte liefern nur
-  Daten.
+  Router mit **gleicher `mesh_id`** im gleichen Band oder einer bestehenden
+  802.11s-/batman-adv-Funkverbindung bilden eine **Mesh-Gruppe** mit
+  gemeinsamem Kanal – auch wenn die Mesh-Verbindung gerade nicht steht (der
+  Plan weist dann darauf hin). Messpunkte liefern nur Daten.
 - **Kandidaten:** 2,4 GHz Kanal 1/6/11; 5 GHz je nach Kanalbreite 80-MHz-
   Blöcke (36/52/100/116/132/149), 40-MHz-Paare oder Einzelkanäle – nur, was
   alle Router der Einheit unterstützen.
 - **Bewertung:** fremde Netze am Standort jedes Routers (Anzahl ×
   Signalstärke) + eigene Router, die sich auf überlappendem Kanal hören +
   Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher, Radar unterbricht das
-  Mesh) − kleiner Bonus für den aktuellen Kanal. Alle Kombinationen werden
-  durchgerechnet (bei vielen Routern schrittweise verbessert).
-- Liegen von einem Router keine Scan-Daten vor (reiner AP mit
-  `scan.trigger = clients`), ist unbekannt, ob er andere eigene Router hört;
-  dann verteilt der Plan eigene Router vorsichtshalber auf verschiedene
-  Kanäle. Solange der rotierende Scan unvollständig ist, steht die Zeile als
-  „vorläufig“.
+  Mesh). Alle Kombinationen werden durchgerechnet (bei vielen Routern
+  schrittweise verbessert).
+- **Stabil (seit 3.1):** Ein Wechsel wird nur empfohlen, wenn die Bewertung
+  um mindestens 0,8 Punkte besser wird (etwa ein fremdes Netz mit −60 dBm)
+  – verglichen mit der **zuletzt empfohlenen** Belegung, damit ein neuer
+  Scan die Empfehlung nicht hin- und herkippt. Nach dem Umsetzen bleibt sie
+  so stehen, solange sich die Umgebung nicht deutlich ändert.
+- Solange der rotierende Scan eines Routers der Einheit unvollständig ist,
+  steht die Zeile als „vorläufig“ und es wird **kein Wechsel** empfohlen.
+  Liegen von einem Router keine Scan-Daten vor, ist unbekannt, ob er andere
+  eigene Router hört; dann verteilt der Plan eigene Router vorsichtshalber
+  auf verschiedene Kanäle.
 
 Es ist **nur eine Empfehlung**, nichts wird automatisch umgestellt. Router
 einer Mesh-Gruppe müssen gleichzeitig umgestellt werden.
@@ -234,7 +241,7 @@ Mit gesetztem `mqtt.broker` sendet der Dienst alle
 | `<base>/<router>/util/<band>/driver` | WLAN-Treiber, z. B. `ath9k`, `mt7915e` |
 | `<base>/<router>/util/<band>/own_sta` | eigener Verkehr, über die verbundenen Geräte gemessen, % |
 | `<base>/<router>/util/<band>/rx_own`, `…/rx_other` | Empfang eigener Geräte / übriger WLANs, % (Treiber ohne BSS-Empfangszeit) |
-| `<base>/<router>/scan/<band>/recommendation` | WLAN-Scan dieses Routers: Kanalempfehlung, z. B. `Kanal 6` |
+| `<base>/<router>/scan/<band>/recommendation` | Kanalempfehlung für diesen Router aus dem Kanalplan, z. B. `Kanal 6 beibehalten` |
 | `<base>/<router>/scan/<band>/networks` | WLAN-Scan dieses Routers: Anzahl Netze je Kanal als JSON `{"Kanal": [eigene, fremde]}`, z. B. `{"1":[1,3],…}` |
 | `<base>/<router>/plan/<band>/channel` | Kanalplan: empfohlener Kanal bzw. Block, z. B. `6` oder `36-48` |
 | `<base>/<router>/plan/<band>/change` | Kanalplan: `1` = Wechsel empfohlen, `0` = beibehalten |
@@ -448,24 +455,24 @@ aktuellen Version (Architektur `all`, laufen auf jedem Target):
 
 | Datei | für |
 |---|---|
-| `mesh-roaming_3.0-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.0-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.0-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.0-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
+| `mesh-roaming_3.1-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.1-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.1-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.1-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
 
 ```sh
 # auf dem PC: Pakete auf den Router kopieren (-O: Dropbear hat kein SFTP)
-scp -O packages/*_3.0-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.1-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # auf dem Router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: Pakete unbeschädigt?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.0-r1_all.apk ./luci-app-mesh-roaming_3.0-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.1-r1_all.apk ./luci-app-mesh-roaming_3.1-r1_all.apk
 
 # bzw. auf dem Router (opkg, bis OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.0-r1_all.ipk ./luci-app-mesh-roaming_3.0-r1_all.ipk
+opkg install ./mesh-roaming_3.1-r1_all.ipk ./luci-app-mesh-roaming_3.1-r1_all.ipk
 ```
 
 Abhängigkeiten (`python3`, `python3-sqlite3`, `openssh-client-utils`,
@@ -574,9 +581,9 @@ PolyForm Noncommercial) und eigenen
 
 | Programm | Version | Anzeige |
 |---|---|---|
-| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.0 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
-| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.0 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
-| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.0-r1 | `apk info -v` bzw. `opkg list-installed` |
+| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.1 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
+| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.1 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
+| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.1-r1 | `apk info -v` bzw. `opkg list-installed` |
 | WLAN-Analyzer | 1.2.0 | Titelleiste, *Info*, `--version`, Dateieigenschaften der EXE |
 
 Änderungen je Version: [`CHANGELOG.md`](CHANGELOG.md). Alle Versionsangaben

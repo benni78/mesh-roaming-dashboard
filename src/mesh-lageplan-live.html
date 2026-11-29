@@ -1510,10 +1510,15 @@
     }
     head += ' · '+data.network_count+' '+(data.network_count === 1 ? 'Netz' : 'Netze')+
       ' ('+data.own_network_count+' eigene)</span>'+
-      '<span class="scan-rec">Empfehlung: '+escapeHtml(data.recommendation.text)+'</span></div>';
+      '<span class="scan-rec" title="aus dem Kanalplan (berücksichtigt Mesh-Gruppen und die anderen eigenen Router)">'+
+      'Empfehlung: '+escapeHtml(data.recommendation.text)+'</span></div>';
     var rows = data.channels;
     var parts = [head];
-    if (data.progress && data.progress.total) {
+    if (data.active === false && !(data.progress && data.progress.done)) {
+      // #20: reiner Access Point mit "Aktiv scannen auf: Nur Client-Interfaces"
+      parts.push('<div class="scan-warn">Dieser Router scannt keine anderen Kanäle – das Spektrum zeigt nur Netze auf '+
+        'seinem eigenen Kanal. Abhilfe: Grundeinstellungen → WLAN-Scan → „Aktiv scannen auf: Alle Interfaces“.</div>');
+    } else if (data.progress && data.progress.total) {
       parts.push('<div class="scan-progress">Scan rotierend: '+data.progress.done+' von '+data.progress.total+' Kanälen'+
         (data.progress.done < data.progress.total ? ' – Bild noch unvollständig' : ' – vollständig')+'</div>');
     }
@@ -1641,7 +1646,9 @@
       '<th class="why-col">Begründung</th></tr></thead><tbody>'+rows.join('')+'</tbody></table>'+
       '<div class="util-notes">Bewertung je Kanal: fremde Netze am Standort jedes Routers (Anzahl × Signal) + eigene Router, '+
       'die sich auf überlappendem Kanal hören + Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher). Router einer Mesh-Gruppe '+
-      'müssen denselben Kanal nutzen und gleichzeitig umgestellt werden.</div>';
+      '(gleiche mesh_id) müssen denselben Kanal nutzen und gleichzeitig umgestellt werden. Ein Wechsel wird nur empfohlen, '+
+      'wenn der Scan vollständig ist und sich die Bewertung deutlich verbessert (mindestens '+
+      String(p.min_gain != null ? p.min_gain : 0.8).replace('.', ',')+' Punkte gegenüber der letzten Empfehlung).</div>';
   }
 
   function render(){
@@ -1733,7 +1740,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '3.0'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '3.1'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

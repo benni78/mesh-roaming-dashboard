@@ -29,7 +29,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.0"  # MESH_ROAMING_VERSION
+__version__ = "3.1"  # MESH_ROAMING_VERSION
 
 import argparse
 import json
@@ -226,7 +226,7 @@ def build_config(sections):
         },
         "scan": {
             "interval_sec": _int(g, "scan_interval_sec", 60),
-            "trigger": _str(g, "scan_trigger", "clients"),
+            "trigger": _str(g, "scan_trigger", "all"),
             "own_ssids": gl.get("scan_own_ssid", []),
             "max_age_sec": _int(g, "scan_max_age_sec", 900),
             "channels_per_cycle": _int(g, "scan_channels_per_cycle", 4),

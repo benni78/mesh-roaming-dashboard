@@ -208,15 +208,15 @@ return view.extend({
 		o.placeholder = '60';
 
 		o = s.taboption('scan', form.ListValue, 'scan_trigger', 'Aktiv scannen auf',
-			'„Nur Client-Interfaces“: Messpunkte scannen aktiv, dort scannt der WLAN-Client ' +
-			'ohnehin – die Verbindung bleibt praktisch ungestört. „Alle Interfaces“: auch ' +
-			'Access Points scannen aktiv; die Funkkarte verlässt dafür kurz ihren Kanal, ' +
-			'angemeldete Geräte merken eine kurze Pause. „Nicht aktiv scannen“: nur bereits ' +
-			'vorhandene Scan-Ergebnisse auswerten.');
-		o.value('clients', 'Nur Client-Interfaces (empfohlen)');
-		o.value('all', 'Alle Interfaces (auch Access Points)');
+			'„Alle Interfaces“: auch Access Points scannen aktiv, rotierend wenige Kanäle je Durchlauf; ' +
+			'die Funkkarte verlässt dafür kurz ihren Kanal (ca. 0,1 s je Kanal). Nur so sieht ein reiner ' +
+			'Access Point die Netze auf anderen Kanälen. „Nur Client-Interfaces“: nur Messpunkte scannen ' +
+			'aktiv – reine Access Points zeigen dann nur ihren eigenen Kanal. „Nicht aktiv scannen“: nur ' +
+			'bereits vorhandene Scan-Ergebnisse auswerten.');
+		o.value('all', 'Alle Interfaces (empfohlen)');
+		o.value('clients', 'Nur Client-Interfaces');
 		o.value('off', 'Nicht aktiv scannen');
-		o.default = 'clients';
+		o.default = 'all';
 		o.depends({ scan_interval_sec: /^(?!0+$).*/ });
 
 		o = s.taboption('scan', form.DynamicList, 'scan_own_ssid', 'Weitere eigene SSIDs',

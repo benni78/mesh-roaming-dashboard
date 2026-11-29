@@ -2,6 +2,26 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.1 (Pakete 3.1-r1)
+
+- **Vollständiges Spektrum auch auf reinen Access Points** (Issue #20):
+  `scan.trigger` Standard jetzt `all` (rotierend wenige Kanäle je
+  Durchlauf, ca. 0,1 s je Kanal). Mit `clients` scannte ein Router ohne
+  Client-Interface nie andere Kanäle („0 von 27 Kanälen“). Beim Upgrade wird
+  der bisherige Standard `clients` einmalig umgestellt; scannt ein Router
+  nicht aktiv, sagt seine Registerkarte das jetzt.
+- **Mesh-Gruppen aus der Konfiguration:** Router mit gleicher `mesh_id` im
+  gleichen Band werden gemeinsam geplant, auch wenn die Mesh-Verbindung
+  gerade nicht steht (Hinweis im Kanalplan). Vom Router werden dafür nur
+  `mode`, `mesh_id`, `device`, `disabled`, `band`, `hwmode` und `channel`
+  aus `/etc/config/wireless` gelesen – keine Schlüssel.
+- **Empfehlung in den Registerkarten** und MQTT
+  `…/scan/<band>/recommendation` kommen aus dem Kanalplan (bisher eine
+  eigene Schätzung je Router ohne Mesh-Gruppen).
+- **Stabilere Kanalvorschläge:** Wechsel nur bei einer Verbesserung um
+  mindestens 0,8 Punkte gegenüber der zuletzt empfohlenen Belegung und erst
+  mit vollständigem Scan.
+
 ### 3.0 (Pakete 3.0-r1)
 
 - **Rotierender WLAN-Scan** (Issue #17): je Durchlauf und Funkkarte die
