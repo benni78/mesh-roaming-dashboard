@@ -2,6 +2,14 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.3 (Pakete 3.3-r1)
+
+- **Kanalplan** (Issue #18): Kanäle 149–165 werden standardmäßig nicht
+  empfohlen (`plan.avoid_unii3`, LuCI: WLAN-Scan → „Kanäle 149–165 nicht
+  empfehlen“) – in der EU nur 25 mW, ältere Geräte sehen sie nicht. Kanäle
+  mit „no IR“ (Router darf dort nicht senden) werden nie empfohlen, aber
+  weiter gescannt.
+
 ### 3.2 (Pakete 3.2-r1)
 
 - **DFS im Kanalplan standardmäßig ohne Abschlag;** neue Einstellung

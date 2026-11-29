@@ -85,7 +85,8 @@
   },
 
   "plan": {
-    "avoid_dfs": false
+    "avoid_dfs": false,
+    "avoid_unii3": true
   },
 
   "map_nodes": [

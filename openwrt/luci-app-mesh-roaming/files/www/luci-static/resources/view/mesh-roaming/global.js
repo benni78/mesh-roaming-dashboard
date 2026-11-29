@@ -248,6 +248,12 @@ return view.extend({
 			'Standort keine Radar-Ereignisse auftreten (logread | grep -i radar).');
 		o.default = '0';
 
+		o = s.taboption('scan', form.Flag, 'plan_avoid_unii3', 'Kanäle 149–165 nicht empfehlen',
+			'In der EU dort nur 25 mW, und viele Geräte mit älterer Länderliste (ältere Smartphones, Notebooks, ' +
+			'Drucker, Smart-TVs) sehen Netze auf diesen Kanälen nicht. Läuft ein Router schon dort, schlägt der ' +
+			'Kanalplan einen Wechsel vor, sobald ein gleichwertiger Kanal frei ist.');
+		o.default = '1';
+
 		o = s.taboption('scan', form.Value, 'links_interval_sec', 'Verbindungen abfragen alle (Sekunden)',
 			'Wie oft die Verbindungen zwischen den Routern (LAN, batman-adv, 802.11s) für die Karte und ' +
 			'den Kanalplan abgefragt werden. 0 = aus.');

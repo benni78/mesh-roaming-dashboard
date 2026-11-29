@@ -29,7 +29,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.2"  # MESH_ROAMING_VERSION
+__version__ = "3.3"  # MESH_ROAMING_VERSION
 
 import argparse
 import json
@@ -236,6 +236,7 @@ def build_config(sections):
         },
         "plan": {
             "avoid_dfs": _bool(g, "plan_avoid_dfs", False),
+            "avoid_unii3": _bool(g, "plan_avoid_unii3", True),
         },
         "map_nodes": map_nodes,
         "routers": routers,

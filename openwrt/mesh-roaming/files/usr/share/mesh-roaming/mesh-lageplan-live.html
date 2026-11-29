@@ -1646,7 +1646,9 @@
       '<th class="why-col">Begründung</th></tr></thead><tbody>'+rows.join('')+'</tbody></table>'+
       '<div class="util-notes">Bewertung je Kanal: fremde Netze am Standort jedes Routers (Anzahl × Signal) + eigene Router, '+
       'die sich auf überlappendem Kanal hören'+(p.avoid_dfs ? ' + Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher)' : ' (DFS-Kanäle ohne Abschlag)')+
-      '. Die Sendeleistung wird bewusst nicht bewertet (Geräte senden schwächer als der Router). Router einer Mesh-Gruppe '+
+      '. Die Sendeleistung wird bewusst nicht bewertet (Geräte senden schwächer als der Router). '+
+      (p.avoid_unii3 ? 'Kanäle 149–165 werden nicht empfohlen (nicht alle Geräte unterstützen sie). ' : '')+
+      'Kanäle, auf denen ein Router nicht senden darf („no IR“), werden nie empfohlen. Router einer Mesh-Gruppe '+
       '(gleiche mesh_id) müssen denselben Kanal nutzen und gleichzeitig umgestellt werden. Ein Wechsel wird nur empfohlen, '+
       'wenn der Scan vollständig ist und sich die Bewertung deutlich verbessert (mindestens '+
       String(p.min_gain != null ? p.min_gain : 0.8).replace('.', ',')+' Punkte gegenüber der letzten Empfehlung).</div>';
@@ -1741,7 +1743,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '3.2'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '3.3'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

@@ -53,7 +53,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.2"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
+__version__ = "3.3"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
 
 import errno
 import json
@@ -193,8 +193,11 @@ DEFAULT_CONFIG = {
     # Kanalplan: 'avoid_dfs' = DFS-Kanaele (5250-5730 MHz) mit Abschlag
     # bewerten (Radar erzwingt einen Kanalwechsel). Standard aus - wer nie
     # ein Radar-Ereignis sieht, verschenkt sonst gute Kanaele.
+    # 'avoid_unii3' = Kanaele 149-165 nicht empfehlen (#18): in der EU nur
+    # 25 mW, viele Geraete mit aelterer Laenderliste sehen Netze dort nicht.
     "plan": {
         "avoid_dfs": False,
+        "avoid_unii3": True,
     },
     # Weitere Kartenpunkte, z. B. ein Switch (#4): [{"id", "name", "map_x",
     # "map_y", "type": "switch"}]. LAN-Verbindungen, hinter denen mehrere
@@ -302,6 +305,7 @@ SCAN_INTERVAL_SEC = 60.0
 SCAN_TRIGGER = "all"
 SCAN_PER_CYCLE = 4
 PLAN_AVOID_DFS = False
+PLAN_AVOID_UNII3 = True
 SCAN_OWN_SSIDS = set()
 SCAN_MAX_AGE_SEC = 900.0
 LINKS_INTERVAL_SEC = 30.0
@@ -751,7 +755,11 @@ def build_scan_cmd(trigger="all", cycle=0, per_cycle=4):
         # Hoechstleistung je Kanal (#19, nur als Hinweis im Kanalplan)
         "W=$(iw phy \"$p\" info 2>/dev/null | awk '/\\* [0-9.]+ MHz \\[[0-9]+\\]/ && !/disabled/ "
         "&& match($0, /\\([0-9.]+ dBm\\)/){f=$2; sub(/\\..*/, \"\", f); "
-        "print f \":\" substr($0, RSTART+1, RLENGTH-6)}' | tr '\\n' ' ')"
+        "print f \":\" substr($0, RSTART+1, RLENGTH-6)}' | tr '\\n' ' '); "
+        # "no IR" (#18): der Router darf dort nicht selbst senden, also auch
+        # kein Netz aufmachen - weiter (passiv) scannen, aber nie empfehlen
+        "N=$(iw phy \"$p\" info 2>/dev/null | awk '/\\* [0-9.]+ MHz \\[[0-9]+\\]/ && !/disabled/ "
+        "&& /no IR|passive scan/{f=$2; sub(/\\..*/, \"\", f); print f}' | tr '\\n' ' ')"
     ) % (int(cycle), int(per_cycle))
     # Mesh-Konfiguration (#20): Router mit gleicher mesh_id im gleichen Band
     # bilden eine Mesh-Gruppe, auch wenn die Verbindung gerade nicht steht.
@@ -764,7 +772,7 @@ def build_scan_cmd(trigger="all", cycle=0, per_cycle=4):
         own,
         uciw,
         pick + " | while read p i t; do force=; " + active + "; " + freqs + "; "
-        "echo \"===SCAN $p $i $t===\"; echo \"FREQS $F\"; echo \"FREQPWR $W\"; "
+        "echo \"===SCAN $p $i $t===\"; echo \"FREQS $F\"; echo \"FREQPWR $W\"; echo \"FREQNOIR $N\"; "
         "if [ -n \"$act\" ] && [ -n \"$S\" ]; then echo \"SCANNED $S\"; "
         "iw dev \"$i\" scan $force freq $S 2>/dev/null | grep -E '" + SCAN_GREP + "'; "
         "else iw dev \"$i\" scan dump 2>/dev/null | grep -E '" + SCAN_GREP + "'; fi; done",
@@ -793,7 +801,7 @@ def parse_scan_output(lines):
     seg1, seg2, sta_count, util_pct}."""
     nets = []
     own = {}
-    info = {"self": [], "freqs": [], "scanned": [], "maxpower": {}}
+    info = {"self": [], "freqs": [], "scanned": [], "maxpower": {}, "noir": []}
     wireless = {}
     txpower = {}
     cur = None
@@ -840,6 +848,9 @@ def parse_scan_output(lines):
                 txpower[parts[1].lower()] = float(parts[2])
             except (IndexError, ValueError):
                 pass
+            continue
+        if s.startswith("FREQNOIR"):
+            info["noir"].extend(int(x) for x in s.split()[1:] if x.isdigit())
             continue
         if s.startswith("FREQPWR"):
             for item in s.split()[1:]:
@@ -1226,6 +1237,10 @@ def link_type_for_iface(iface, mesh_ifs):
 # ---- Kanalplan (#17) ---------------------------------------------------------
 
 DFS_LO, DFS_HI = 5250, 5730
+# Kanaele 149-165 (#18): ab diesem Kanal; Abschlag, wenn eine Einheit dort
+# schon laeuft (>= PLAN_MIN_GAIN, damit ein gleichwertiger Kanal gewinnt)
+UNII3_FIRST = 149
+UNII3_PENALTY = 1.0
 
 
 def plan_candidates(band, width):
@@ -1259,7 +1274,8 @@ PLAN_MIN_GAIN = 0.8
 
 
 def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_data=lambda rid, band: True,
-                         previous=None, min_gain=PLAN_MIN_GAIN, avoid_dfs=None, power_note=None):
+                         previous=None, min_gain=PLAN_MIN_GAIN, avoid_dfs=None, power_note=None,
+                         avoid_unii3=None):
     """Gemeinsamer Kanalplan je Band.
 
     units: [{"key", "band", "members": [rid], "names", "mesh": bool,
@@ -1276,6 +1292,11 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
              dann werden eigene Router vorsichtshalber getrennt (Abschlag).
     previous: {unit-key: [kanaele]} zuletzt empfohlen (Hysterese, #20)
     avoid_dfs: DFS-Abschlag (Standard: PLAN_AVOID_DFS, aus)
+    avoid_unii3: Kanaele 149-165 nicht empfehlen (Standard: PLAN_AVOID_UNII3,
+             an); laeuft eine Einheit schon dort, bleibt der Kanal mit einem
+             Abschlag in der Bewertung
+    supported() liefert nur Kanaele, auf denen der Router senden darf (ohne
+             "no IR", #18)
     power_note(unit, kanaele) -> Hinweistext oder None, wenn dort weniger
              Sendeleistung moeglich ist als eingestellt (#19, nur Hinweis -
              die Leistung wird wegen der Asymmetrie zu den Geraeten bewusst
@@ -1289,6 +1310,11 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
     previous = previous if previous is not None else {}
     if avoid_dfs is None:
         avoid_dfs = PLAN_AVOID_DFS
+    if avoid_unii3 is None:
+        avoid_unii3 = PLAN_AVOID_UNII3
+
+    def unii3(band, chans):
+        return band == "5g" and max(chans) >= UNII3_FIRST
     rows = []
     for band in ("2g", "5g"):
         bunits = [u for u in units if u["band"] == band]
@@ -1296,6 +1322,8 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
         for u in bunits:
             cands = []
             for chans in plan_candidates(band, u["width"]):
+                if avoid_unii3 and unii3(band, chans):
+                    continue  # aktueller Kanal kommt unten ggf. wieder dazu
                 freqs = [chan_freq(band, c) for c in chans]
                 ok = True
                 for rid in u["members"]:
@@ -1322,6 +1350,8 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                         cost += scan_signal_weight(sig)
             if avoid_dfs and band == "5g" and lo < DFS_HI and hi > DFS_LO:
                 cost += 2.0 if u["mesh"] else 0.5
+            if avoid_unii3 and unii3(band, chans):
+                cost += UNII3_PENALTY
             return cost
 
         def pair_cost(u, cu, v, cv):
@@ -1431,6 +1461,9 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                 gain = total(best[:i] + [cur] + best[i + 1:]) - total(best)
                 reasons.append("Fremde Netze am Standort: %d auf %s, aktuell %d." % (nrec, chans_text(rec), ncur))
                 clo, chi = span(cur)
+                if avoid_unii3 and unii3(band, cur) and not unii3(band, rec):
+                    reasons.append("Weg von 149–165: dort nur 25 mW, und Geräte mit älterer Länderliste finden "
+                                   "Netze auf diesen Kanälen nicht.")
                 if avoid_dfs and band == "5g" and clo < DFS_HI and chi > DFS_LO and not (span(rec)[0] < DFS_HI and span(rec)[1] > DFS_LO):
                     reasons.append("DFS vermieden: bei Radar muss der Kanal gewechselt werden"
                                    + (" – das Mesh bricht dabei kurz ab." if u["mesh"] else "."))
@@ -1444,6 +1477,9 @@ def compute_channel_plan(units, foreign_at, hearing, supported, progress, has_da
                 note = power_note(u, rec) if power_note else None
                 if note:
                     reasons.append(note)
+            elif avoid_unii3 and unii3(band, rec):
+                reasons.append("Beibehalten, obwohl 149–165 nicht empfohlen wird (eingeschränkte Geräteunterstützung) "
+                               "– kein ausreichend guter Ausweichkanal.")
             elif i in held:
                 reasons.append("Beibehalten – ein anderer Kanal wäre nur geringfügig besser (fremde Netze: %d)." % nrec)
             else:
@@ -1592,6 +1628,7 @@ class MeshState:
         self.scan_meshcfg = {}   # rid -> [{"band", "mesh_id"}] aus der Konfiguration (#20)
         self.scan_active = {}    # rid -> ob der letzte Scan aktiv Kanaele gescannt hat
         self.scan_power = {}     # rid -> {freq: hoechste Sendeleistung dBm} (#19, nur Hinweis)
+        self.scan_noir = {}      # rid -> Frequenzen mit "no IR" (#18, nie empfehlen)
         self._plan_cache = (None, None)
         self._plan_prev = {}     # unit-key -> zuletzt empfohlene Kanaele (Hysterese, #20)
 
@@ -2098,6 +2135,8 @@ class MeshState:
                 self.scan_freqs[rid] = set(info["freqs"])
             if info.get("maxpower"):
                 self.scan_power[rid] = dict(info["maxpower"])
+            if info.get("freqs"):
+                self.scan_noir[rid] = set(info.get("noir") or ())
             if "mesh_cfg" in info:
                 self.scan_meshcfg[rid] = list(info["mesh_cfg"])
             self.scan_active[rid] = bool(info.get("scanned"))
@@ -2333,6 +2372,7 @@ class MeshState:
                 own_ssids.update((s or "").lower() for s in aps.values() if s)
             meshcfg = {rid: list(self.scan_meshcfg.get(rid) or []) for rid in ROUTERS}
             maxpower = {rid: dict(self.scan_power.get(rid) or {}) for rid in ROUTERS}
+            noir = {rid: set(self.scan_noir.get(rid) or ()) for rid in ROUTERS}
             active = dict(self.scan_active)
             have_links = set(self.links)
             previous = dict(self._plan_prev)
@@ -2430,12 +2470,14 @@ class MeshState:
                     "können schwächer werden." % (chans_text(chans), "; ".join(notes)))
 
         rows = compute_channel_plan(units, foreign_at, hearing,
-                                    lambda rid, band: {f for f in freqs.get(rid, ()) if band_for_freq(f) == band},
+                                    lambda rid, band: {f for f in freqs.get(rid, ())
+                                                       if band_for_freq(f) == band and f not in noir.get(rid, ())},
                                     lambda rid, band: progress[rid][band],
                                     lambda rid, band: progress[rid][band][0] > 0,
                                     previous=previous, power_note=power_note)
         sensors = [ROUTERS[r].get("name", r) for r in ROUTERS if ROUTERS[r].get("role") == "sensor"]
-        value = {"rows": rows, "sensors": sensors, "min_gain": PLAN_MIN_GAIN, "avoid_dfs": PLAN_AVOID_DFS}
+        value = {"rows": rows, "sensors": sensors, "min_gain": PLAN_MIN_GAIN, "avoid_dfs": PLAN_AVOID_DFS,
+                 "avoid_unii3": PLAN_AVOID_UNII3}
         with self.lock:
             self._plan_cache = (key, value)
             self._plan_prev = {r["key"]: r["channels"] for r in rows}
@@ -2850,7 +2892,7 @@ class MeshRoamingServer(ThreadingHTTPServer):
 def main():
     global CONFIG, STATE, ROUTERS, AP_IFNAMES, UTIL_WINDOW_SEC, REMOTE_CMDS
     global SCAN_INTERVAL_SEC, SCAN_TRIGGER, SCAN_PER_CYCLE, SCAN_OWN_SSIDS, SCAN_MAX_AGE_SEC
-    global LINKS_INTERVAL_SEC, MAP_NODES, PLAN_AVOID_DFS
+    global LINKS_INTERVAL_SEC, MAP_NODES, PLAN_AVOID_DFS, PLAN_AVOID_UNII3
     global SSH_USER, SSH_KEY, SSH_CONNECT_TIMEOUT, SSH_COMMAND_TIMEOUT
     global USE_CONTROL_MASTER, CONTROL_PERSIST, POLL_INTERVAL_SEC
     global HTTP_BIND, HTTP_PORT, DB_PATH, RUNTIME_DIR, HTML_PATH, LOG_MAX
@@ -2890,6 +2932,7 @@ def main():
     LINKS_INTERVAL_SEC = float((CONFIG.get("links") or {}).get("interval_sec") or 0)
     MAP_NODES = [n for n in (CONFIG.get("map_nodes") or []) if n.get("id")]
     PLAN_AVOID_DFS = bool((CONFIG.get("plan") or {}).get("avoid_dfs"))
+    PLAN_AVOID_UNII3 = bool((CONFIG.get("plan") or {}).get("avoid_unii3", True))
 
     SSH_USER = CONFIG["ssh"]["user"]
     SSH_KEY = CONFIG["ssh"]["key_path"]
