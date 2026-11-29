@@ -242,6 +242,12 @@ return view.extend({
 		o.placeholder = '900';
 		o.depends({ scan_interval_sec: /^(?!0+$).*/ });
 
+		o = s.taboption('scan', form.Flag, 'plan_avoid_dfs', 'DFS-Kanäle im Kanalplan meiden',
+			'DFS-Kanäle (52–144) bekommen im Kanalplan einen Abschlag, bei Mesh-Gruppen einen hohen: erkennt ein ' +
+			'Router dort Radar, muss er den Kanal wechseln und das Mesh bricht kurz ab. Aus (Standard), wenn am ' +
+			'Standort keine Radar-Ereignisse auftreten (logread | grep -i radar).');
+		o.default = '0';
+
 		o = s.taboption('scan', form.Value, 'links_interval_sec', 'Verbindungen abfragen alle (Sekunden)',
 			'Wie oft die Verbindungen zwischen den Routern (LAN, batman-adv, 802.11s) für die Karte und ' +
 			'den Kanalplan abgefragt werden. 0 = aus.');

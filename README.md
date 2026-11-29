@@ -178,10 +178,21 @@ eine **gemeinsame Kanalempfehlung** (Panel „Kanalplan“), als Tabelle
   Blöcke (36/52/100/116/132/149), 40-MHz-Paare oder Einzelkanäle – nur, was
   alle Router der Einheit unterstützen.
 - **Bewertung:** fremde Netze am Standort jedes Routers (Anzahl ×
-  Signalstärke) + eigene Router, die sich auf überlappendem Kanal hören +
-  Abschlag für DFS-Kanäle (bei Mesh-Gruppen höher, Radar unterbricht das
-  Mesh). Alle Kombinationen werden durchgerechnet (bei vielen Routern
-  schrittweise verbessert).
+  Signalstärke) + eigene Router, die sich auf überlappendem Kanal hören.
+  Alle Kombinationen werden durchgerechnet (bei vielen Routern schrittweise
+  verbessert).
+- **DFS** (Kanäle 52–144) wird seit 3.2 standardmäßig **nicht** bestraft.
+  Mit `plan.avoid_dfs` (LuCI: WLAN-Scan → „DFS-Kanäle im Kanalplan meiden“)
+  bekommen DFS-Kanäle einen Abschlag, bei Mesh-Gruppen einen hohen (Radar
+  erzwingt einen Kanalwechsel, das Mesh bricht kurz ab) – sinnvoll, wenn
+  `logread | grep -i radar` Ereignisse zeigt.
+- **Sendeleistung** wird bewusst **nicht** bewertet: Mehr Leistung am Router
+  verbessert nur die Richtung zum Gerät, Smartphones und Notebooks senden
+  weiter schwächer (etwa 14–18 dBm). Geräte bleiben dann eher an einem
+  Router mit schlechtem Rückweg hängen. Ist auf dem empfohlenen Kanal
+  weniger Leistung möglich als derzeit gesendet wird (`iw phy … info`), nennt
+  die Begründung das als Hinweis, weil Funkstrecken zwischen den Routern
+  schwächer werden können.
 - **Stabil (seit 3.1):** Ein Wechsel wird nur empfohlen, wenn die Bewertung
   um mindestens 0,8 Punkte besser wird (etwa ein fremdes Netz mit −60 dBm)
   – verglichen mit der **zuletzt empfohlenen** Belegung, damit ein neuer
@@ -455,24 +466,24 @@ aktuellen Version (Architektur `all`, laufen auf jedem Target):
 
 | Datei | für |
 |---|---|
-| `mesh-roaming_3.1-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.1-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.1-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.1-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
+| `mesh-roaming_3.2-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.2-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.2-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.2-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
 
 ```sh
 # auf dem PC: Pakete auf den Router kopieren (-O: Dropbear hat kein SFTP)
-scp -O packages/*_3.1-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.2-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # auf dem Router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: Pakete unbeschädigt?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.1-r1_all.apk ./luci-app-mesh-roaming_3.1-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.2-r1_all.apk ./luci-app-mesh-roaming_3.2-r1_all.apk
 
 # bzw. auf dem Router (opkg, bis OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.1-r1_all.ipk ./luci-app-mesh-roaming_3.1-r1_all.ipk
+opkg install ./mesh-roaming_3.2-r1_all.ipk ./luci-app-mesh-roaming_3.2-r1_all.ipk
 ```
 
 Abhängigkeiten (`python3`, `python3-sqlite3`, `openssh-client-utils`,
@@ -581,9 +592,9 @@ PolyForm Noncommercial) und eigenen
 
 | Programm | Version | Anzeige |
 |---|---|---|
-| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.1 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
-| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.1 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
-| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.1-r1 | `apk info -v` bzw. `opkg list-installed` |
+| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.2 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
+| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.2 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
+| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.2-r1 | `apk info -v` bzw. `opkg list-installed` |
 | WLAN-Analyzer | 1.2.0 | Titelleiste, *Info*, `--version`, Dateieigenschaften der EXE |
 
 Änderungen je Version: [`CHANGELOG.md`](CHANGELOG.md). Alle Versionsangaben

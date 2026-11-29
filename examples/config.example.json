@@ -84,6 +84,10 @@
     "interval_sec": 30
   },
 
+  "plan": {
+    "avoid_dfs": false
+  },
+
   "map_nodes": [
     {"id": "switch", "name": "Switch", "map_x": 450, "map_y": 560, "type": "switch"}
   ],

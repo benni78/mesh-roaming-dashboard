@@ -2,6 +2,15 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.2 (Pakete 3.2-r1)
+
+- **DFS im Kanalplan standardmäßig ohne Abschlag;** neue Einstellung
+  `plan.avoid_dfs` (LuCI: WLAN-Scan → „DFS-Kanäle im Kanalplan meiden“).
+- **Sendeleistung** (Issue #19): wird wegen der Asymmetrie zu den Geräten
+  bewusst nicht bewertet. Ist auf dem empfohlenen Kanal weniger Leistung
+  möglich als derzeit gesendet wird, nennt der Kanalplan das als Hinweis
+  (Höchstleistung je Kanal aus `iw phy … info`, eingestellte aus `iw dev`).
+
 ### 3.1 (Pakete 3.1-r1)
 
 - **Vollständiges Spektrum auch auf reinen Access Points** (Issue #20):

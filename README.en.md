@@ -175,10 +175,19 @@ From the scans of all routers and the mesh links the service computes a
   width 80 MHz blocks (36/52/100/116/132/149), 40 MHz pairs or single
   channels – only what all routers of the unit support.
 - **Rating:** foreign networks at each router's location (number × signal
-  strength) + own routers hearing each other on an overlapping channel +
-  penalty for DFS channels (higher for mesh groups, radar interrupts the
-  mesh). All combinations are evaluated (improved step by step for many
-  routers).
+  strength) + own routers hearing each other on an overlapping channel. All
+  combinations are evaluated (improved step by step for many routers).
+- **DFS** (channels 52–144) is **not** penalized by default since 3.2. With
+  `plan.avoid_dfs` (LuCI: WLAN-Scan → "DFS-Kanäle im Kanalplan meiden") DFS
+  channels get a penalty, a high one for mesh groups (radar forces a channel
+  change, the mesh drops briefly) – useful if `logread | grep -i radar`
+  shows events.
+- **Transmit power** is deliberately **not** rated: more power at the router
+  only improves the direction towards the device, smartphones and notebooks
+  keep sending weaker (about 14–18 dBm). Devices then rather stick to a
+  router with a poor return path. If less power is possible on the
+  recommended channel than is currently sent (`iw phy … info`), the reason
+  mentions it as a note, since links between the routers may get weaker.
 - **Stable (since 3.1):** a change is only recommended if the rating
   improves by at least 0.8 points (about one foreign network at −60 dBm) –
   compared with the **last recommended** assignment, so a new scan does not
@@ -443,24 +452,24 @@ the current version (architecture `all`, run on any target):
 
 | File | for |
 |---|---|
-| `mesh-roaming_3.1-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.1-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.1-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.1-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
+| `mesh-roaming_3.2-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.2-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.2-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.2-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
 
 ```sh
 # on the PC: copy the packages to the router (-O: Dropbear has no SFTP)
-scp -O packages/*_3.1-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.2-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # on the router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: packages intact?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.1-r1_all.apk ./luci-app-mesh-roaming_3.1-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.2-r1_all.apk ./luci-app-mesh-roaming_3.2-r1_all.apk
 
 # or on the router (opkg, up to OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.1-r1_all.ipk ./luci-app-mesh-roaming_3.1-r1_all.ipk
+opkg install ./mesh-roaming_3.2-r1_all.ipk ./luci-app-mesh-roaming_3.2-r1_all.ipk
 ```
 
 The package manager fetches the dependencies (`python3`, `python3-sqlite3`,
@@ -567,9 +576,9 @@ own [third-party notices](tools/WlanAnalyzer/THIRD-PARTY-NOTICES.md).
 
 | Program | Version | Shown in |
 |---|---|---|
-| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.1 | `--version`, live page header, LuCI page title, `/config.json` |
-| Raspberry Pi variant (`src/`, `systemd/`) | 3.1 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
-| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.1-r1 | `apk info -v` or `opkg list-installed` |
+| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.2 | `--version`, live page header, LuCI page title, `/config.json` |
+| Raspberry Pi variant (`src/`, `systemd/`) | 3.2 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
+| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.2-r1 | `apk info -v` or `opkg list-installed` |
 | WLAN Analyzer | 1.2.0 | title bar, *Info*, `--version`, EXE file properties |
 
 Changes per version: [`CHANGELOG.md`](CHANGELOG.md). All version strings of
