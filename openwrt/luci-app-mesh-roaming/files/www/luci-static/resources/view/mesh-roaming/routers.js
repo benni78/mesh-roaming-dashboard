@@ -267,11 +267,12 @@ return view.extend({
 		o.modalonly = true;
 		o.datatype = 'ipaddr';
 
-		// Weitere Kartenpunkte (#4), z. B. ein Switch: LAN-Verbindungen, hinter
-		// denen mehrere Router haengen, enden auf der Karte an diesem Punkt.
+		// Weitere Kartenpunkte (#4), z. B. ein Switch: sitzt auf der LAN-
+		// Sammelschiene unter dem Lageplan (#21).
 		s = m.section(form.GridSection, 'node', 'Weitere Kartenpunkte',
-			'Z. B. ein Switch, an dem mehrere Router per Kabel hängen. Ohne Eintrag setzt der Dienst bei Bedarf ' +
-			'einen gedachten Punkt „LAN/Switch“ zwischen die betroffenen Router.');
+			'Z. B. ein Switch, an dem mehrere Router per Kabel hängen. LAN-Verbindungen laufen auf der Karte auf ' +
+			'einer gemeinsamen Linie unter dem Lageplan zusammen; ein Switch sitzt dort an seiner horizontalen ' +
+			'Position (die vertikale Position gilt nur, solange keine Kabelverbindung erkannt ist).');
 		s.addremove = true;
 		s.anonymous = true;
 		s.nodescriptions = true;

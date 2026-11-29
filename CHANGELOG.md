@@ -2,6 +2,15 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.4 (Pakete 3.4-r1)
+
+- **LAN-Verbindungen als Sammelschiene** (Issue #21): auf der Karte laufen
+  alle Kabelverbindungen auf einer Linie in einem eigenen Streifen unter dem
+  Lageplan zusammen, je Router eine senkrechte Stichleitung (nahe Router
+  leicht versetzt). Kabel- und Funklinien kreuzen sich nicht mehr; ein
+  Switch-Kartenpunkt sitzt auf der Linie, der gedachte Punkt „LAN/Switch“
+  entfällt.
+
 ### 3.3 (Pakete 3.3-r1)
 
 - **Kanalplan** (Issue #18): Kanäle 149–165 werden standardmäßig nicht

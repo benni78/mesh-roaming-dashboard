@@ -222,10 +222,13 @@ queries each router (role "access point" only):
 - **802.11s** without batman-adv: mesh peers from
   `iw dev <mesh-if> station dump` (signal, rate), blue.
 - **LAN:** the bridge forwarding table (`/sys/class/net/<br>/brforward`)
-  shows which other routers are reachable behind which cable port; grey. If
-  several routers are behind one port (switch), the line ends at a map point
-  "Switch" (LuCI: Router → Weitere Kartenpunkte; `config.json`:
-  `map_nodes`), without such an entry at an imaginary point "LAN/Switch".
+  shows which other routers are reachable behind which cable port; grey.
+  **Since 3.4** all LAN connections are combined on one line in a strip
+  **below the floor plan** (bus): every router with a cable connection gets
+  a vertical drop line – so cable and radio links no longer cross. Dashed =
+  port without link; tooltip with port, link speed and the routers reached
+  by cable. A map point "Switch" (LuCI: Router → Weitere Kartenpunkte;
+  `config.json`: `map_nodes`) sits on the line at its horizontal position.
 
 Line width = throughput or link speed. The lines can be hidden below the
 map. No extra packages are needed on the routers (`batctl` only where
@@ -460,24 +463,24 @@ the current version (architecture `all`, run on any target):
 
 | File | for |
 |---|---|
-| `mesh-roaming_3.3-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.3-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.3-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.3-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
+| `mesh-roaming_3.4-r1_all.apk` | service, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.4-r1_all.apk` | LuCI pages, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.4-r1_all.ipk` | service, OpenWrt up to 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.4-r1_all.ipk` | LuCI pages, OpenWrt up to 24.10 (`opkg`) |
 
 ```sh
 # on the PC: copy the packages to the router (-O: Dropbear has no SFTP)
-scp -O packages/*_3.3-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.4-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # on the router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: packages intact?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.3-r1_all.apk ./luci-app-mesh-roaming_3.3-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.4-r1_all.apk ./luci-app-mesh-roaming_3.4-r1_all.apk
 
 # or on the router (opkg, up to OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.3-r1_all.ipk ./luci-app-mesh-roaming_3.3-r1_all.ipk
+opkg install ./mesh-roaming_3.4-r1_all.ipk ./luci-app-mesh-roaming_3.4-r1_all.ipk
 ```
 
 The package manager fetches the dependencies (`python3`, `python3-sqlite3`,
@@ -584,9 +587,9 @@ own [third-party notices](tools/WlanAnalyzer/THIRD-PARTY-NOTICES.md).
 
 | Program | Version | Shown in |
 |---|---|---|
-| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.3 | `--version`, live page header, LuCI page title, `/config.json` |
-| Raspberry Pi variant (`src/`, `systemd/`) | 3.3 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
-| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.3-r1 | `apk info -v` or `opkg list-installed` |
+| Service `mesh_roaming_pi.py`, live page, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI pages, systemd unit, build scripts | 3.4 | `--version`, live page header, LuCI page title, `/config.json` |
+| Raspberry Pi variant (`src/`, `systemd/`) | 3.4 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, live page header |
+| OpenWrt packages `mesh-roaming`, `luci-app-mesh-roaming` | 3.4-r1 | `apk info -v` or `opkg list-installed` |
 | WLAN Analyzer | 1.2.0 | title bar, *Info*, `--version`, EXE file properties |
 
 Changes per version: [`CHANGELOG.md`](CHANGELOG.md). All version strings of

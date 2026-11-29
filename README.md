@@ -227,10 +227,14 @@ je Router ab (nur Rolle „Access Point“):
   (Signal, Rate), blau.
 - **LAN:** Aus der Weiterleitungstabelle der Bridge
   (`/sys/class/net/<br>/brforward`) ergibt sich, welche anderen Router hinter
-  welchem Kabel-Port erreichbar sind; grau. Hängen mehrere Router hinter
-  einem Port (Switch), endet die Linie an einem Kartenpunkt „Switch“ (LuCI:
-  Router → Weitere Kartenpunkte; `config.json`: `map_nodes`), ohne Eintrag an
-  einem gedachten Punkt „LAN/Switch“.
+  welchem Kabel-Port erreichbar sind; grau. **Seit 3.4** laufen alle
+  LAN-Verbindungen auf einer gemeinsamen Linie in einem Streifen **unter dem
+  Lageplan** zusammen (Sammelschiene): jeder Router mit Kabelverbindung
+  bekommt eine senkrechte Stichleitung nach unten – so kreuzen sich Kabel-
+  und Funkverbindungen nicht mehr. Gestrichelt = Port ohne Link; Tooltip mit
+  Port, Linkgeschwindigkeit und den per Kabel erreichten Routern. Ein
+  Kartenpunkt „Switch“ (LuCI: Router → Weitere Kartenpunkte; `config.json`:
+  `map_nodes`) sitzt an seiner horizontalen Position auf der Linie.
 
 Linienstärke = Durchsatz bzw. Linkgeschwindigkeit. Die Linien lassen sich
 unter der Karte ausblenden. Benötigt keine Zusatzpakete auf den Routern
@@ -473,24 +477,24 @@ aktuellen Version (Architektur `all`, laufen auf jedem Target):
 
 | Datei | für |
 |---|---|
-| `mesh-roaming_3.3-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.3-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.3-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.3-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
+| `mesh-roaming_3.4-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.4-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.4-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.4-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
 
 ```sh
 # auf dem PC: Pakete auf den Router kopieren (-O: Dropbear hat kein SFTP)
-scp -O packages/*_3.3-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.4-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # auf dem Router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: Pakete unbeschädigt?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.3-r1_all.apk ./luci-app-mesh-roaming_3.3-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.4-r1_all.apk ./luci-app-mesh-roaming_3.4-r1_all.apk
 
 # bzw. auf dem Router (opkg, bis OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.3-r1_all.ipk ./luci-app-mesh-roaming_3.3-r1_all.ipk
+opkg install ./mesh-roaming_3.4-r1_all.ipk ./luci-app-mesh-roaming_3.4-r1_all.ipk
 ```
 
 Abhängigkeiten (`python3`, `python3-sqlite3`, `openssh-client-utils`,
@@ -599,9 +603,9 @@ PolyForm Noncommercial) und eigenen
 
 | Programm | Version | Anzeige |
 |---|---|---|
-| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.3 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
-| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.3 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
-| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.3-r1 | `apk info -v` bzw. `opkg list-installed` |
+| Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.4 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
+| Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.4 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
+| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.4-r1 | `apk info -v` bzw. `opkg list-installed` |
 | WLAN-Analyzer | 1.2.0 | Titelleiste, *Info*, `--version`, Dateieigenschaften der EXE |
 
 Änderungen je Version: [`CHANGELOG.md`](CHANGELOG.md). Alle Versionsangaben
