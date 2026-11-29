@@ -170,8 +170,10 @@ der Neustart fehlt. Änderungen je Version: [`CHANGELOG.md`](../CHANGELOG.md).
   (eigene Messung) und Kanalempfehlung für diesen Standort (Einstellungen in
   der `config.json` unter `scan`, siehe README).
 - Kanalplan für alle Router (Mesh-Gruppen gemeinsam) und die Verbindungen
-  zwischen den Routern (LAN, batman-adv, 802.11s) auf der Karte; ein Switch
-  lässt sich in der `config.json` unter `map_nodes` eintragen.
+  zwischen den Routern (LAN, batman-adv, 802.11s) auf der Karte; Switches mit
+  ihren Ports unter `switches` in der `config.json`, je Router optional
+  `"switch"` und `"switch_port"` (README, Abschnitt „Switches“). Für NSDP
+  muss der Pi im selben Netz wie der Switch hängen.
 - Mit MQTT zusätzlich die Auslastungswerte je Router und Band, z. B. für
   openHAB → InfluxDB → Grafana (Topics: README, Abschnitt „MQTT-Topics“).
   **Datenschutz:** InfluxDB speichert ohne Frist – eine Aufbewahrung

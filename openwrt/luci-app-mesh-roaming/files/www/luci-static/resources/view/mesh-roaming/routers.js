@@ -267,36 +267,21 @@ return view.extend({
 		o.modalonly = true;
 		o.datatype = 'ipaddr';
 
-		// Weitere Kartenpunkte (#4), z. B. ein Switch: sitzt auf der LAN-
-		// Sammelschiene unter dem Lageplan (#21).
-		s = m.section(form.GridSection, 'node', 'Weitere Kartenpunkte',
-			'Z. B. ein Switch, an dem mehrere Router per Kabel hängen. LAN-Verbindungen laufen auf der Karte auf ' +
-			'einer gemeinsamen Linie unter dem Lageplan zusammen; ein Switch sitzt dort an seiner horizontalen ' +
-			'Position (die vertikale Position gilt nur, solange keine Kabelverbindung erkannt ist).');
-		s.addremove = true;
-		s.anonymous = true;
-		s.nodescriptions = true;
+		// Kabel zum Switch (#22): Switches selbst unter "Switches"
+		var switches = uci.sections(CONFIG, 'switch').filter(function (sw) { return sw.id && sw.disabled !== '1'; });
+		o = s.option(form.ListValue, 'switch', 'Kabel zum Switch',
+			'An welchem Switch dieser Router per Kabel hÃ¤ngt (Switches unter â€žSwitchesâ€œ anlegen). ' +
+			'â€žautomatischâ€œ: bei Switches mit SNMP Ã¼ber deren MAC-Tabelle erkannt, sonst ohne Port auf der Karte. ' +
+			'Ein Eintrag hat Vorrang; meldet der Switch etwas anderes, zeigt die Karte einen Hinweis.');
+		o.modalonly = true;
+		o.value('', 'automatisch / kein Kabel');
+		switches.forEach(function (sw) { o.value(sw.id, sw.name || sw.id); });
 
-		o = s.option(form.Value, 'name', 'Name');
-		o.rmempty = false;
-		o.placeholder = 'Switch';
-
-		o = s.option(form.Value, 'id', 'ID');
-		o.rmempty = false;
-		o.datatype = 'maxlength(64)';
-		o.placeholder = 'switch';
-
-		o = s.option(form.Value, 'map_x', 'Position horizontal (px)', mapHint);
-		o.datatype = 'range(0,%d)'.format(mapWidth);
-		o.default = '450';
-
-		o = s.option(form.Value, 'map_y', 'Position vertikal (px)', mapHint);
-		o.datatype = 'range(0,%d)'.format(mapHeight);
-		o.default = '560';
-
-		o = s.option(form.Flag, 'disabled', 'Deaktiviert');
-		o.editable = true;
-		o.default = '0';
+		o = s.option(form.Value, 'switch_port', 'Port am Switch');
+		o.modalonly = true;
+		o.datatype = 'range(1,64)';
+		o.placeholder = '1';
+		switches.forEach(function (sw) { o.depends('switch', sw.id); });
 
 		return m.render().then(L.bind(mrcommon.withHints, mrcommon, versions));
 	}

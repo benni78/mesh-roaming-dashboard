@@ -31,6 +31,17 @@
 			"acl": [ "luci-app-mesh-roaming" ]
 		}
 	},
+	"admin/services/mesh-roaming/switches": {
+		"title": "Switches",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "mesh-roaming/switches"
+		},
+		"depends": {
+			"acl": [ "luci-app-mesh-roaming" ]
+		}
+	},
 	"admin/services/mesh-roaming/ssids": {
 		"title": "SSID-Farben",
 		"order": 30,

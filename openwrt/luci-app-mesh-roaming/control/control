@@ -1,5 +1,5 @@
 Package: luci-app-mesh-roaming
-Version: 3.5-r1
+Version: 3.6-r1
 Architecture: all
 Section: luci
 Category: LuCI
@@ -9,7 +9,7 @@ Source: https://github.com/<user>/mesh-roaming-dashboard
 Depends: mesh-roaming, luci-base, rpcd
 Description: LuCI-Oberflaeche fuer das Mesh Roaming Dashboard
  Volles Konfigurationsformular fuer das mesh-roaming-Paket: Grundeinstellungen,
- Router (anlegen/bearbeiten/entfernen) und SSID-Farben direkt in LuCI statt
+ Router, Switches (anlegen/bearbeiten/entfernen) und SSID-Farben direkt in LuCI statt
  von Hand in config.json/UCI. Setzt das Paket "mesh-roaming" voraus.
  .
  WICHTIG: Das Paket "mesh-roaming" erfasst und speichert dauerhaft, welches

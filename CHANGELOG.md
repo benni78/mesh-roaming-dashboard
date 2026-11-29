@@ -2,6 +2,29 @@
 
 ## Mesh Roaming Dashboard
 
+### 3.6 (Pakete 3.6-r1)
+
+Karte: Switches und Linienführung (Issue #22):
+
+- **Switches mit Ports** in einem Streifen unter dem Lageplan (neue
+  LuCI-Seite „Switches“, `config.json`: `switches`): beliebig viele, je
+  Switch variable Portzahl, Beschriftung je Port, Verbindungen zwischen
+  Switches. Router werden unter „Router“ einem Port zugeordnet.
+- **Auslesen per UDP (NSDP)** für Netgear-„Plus“-Switches (GS308E u. a.)
+  oder **SNMP v1/v2c**: Link, Geschwindigkeit, Zähler je Port; bei SNMP
+  zusätzlich automatische Erkennung, welcher Router an welchem Port hängt
+  (MAC-Tabelle), und Switch-Verbindungen per LLDP. Eintrag hat Vorrang,
+  Abweichungen erscheinen als Hinweis. Knopf „Jetzt prüfen“ in LuCI.
+  Nur Standardbibliothek, keine Zusatzpakete.
+- **45°-Abgänge:** LAN verlässt den Router schräg nach unten, Funk schräg
+  nach oben; Client-Linien meiden diese Richtungen. LAN liegt hinter allen
+  anderen Linien, jede LAN-Leitung hat eine eigene Spur.
+- **Linkgeschwindigkeit an jeder Verbindung** (LAN und Mesh); bei Funk die
+  kleinere der beiden Senderaten.
+- MQTT: `<base>/switch/<switch>/<port>/mbit`,
+  `<base>/<router>/link/<switch>/lan`.
+- Kartenpunkte vom Typ „Switch“ werden beim Update in Switches umgewandelt.
+
 ### 3.5 (Pakete 3.5-r1)
 
 Datenschutz (Issue #3):

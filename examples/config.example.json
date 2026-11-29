@@ -84,7 +84,8 @@
   },
 
   "links": {
-    "interval_sec": 30
+    "interval_sec": 30,
+    "switch_interval_sec": 60
   },
 
   "plan": {
@@ -92,8 +93,16 @@
     "avoid_unii3": true
   },
 
-  "map_nodes": [
-    {"id": "switch", "name": "Switch", "map_x": 450, "map_y": 560, "type": "switch"}
+  "map_nodes": [],
+
+  "switches": [
+    {"id": "switch-flur", "name": "Switch Flur", "model": "GS308E", "ports": 8, "map_x": null,
+     "method": "nsdp", "ip": "192.168.1.20",
+     "port_labels": {"1": "Internet", "4": "NAS"},
+     "links": [{"port": 8, "switch": "switch-buero", "peer_port": 1}]},
+    {"id": "switch-buero", "name": "Switch Büro", "model": "GS308T", "ports": 8, "map_x": null,
+     "method": "snmp", "ip": "192.168.1.21", "snmp_community": "public", "snmp_version": "2c",
+     "port_labels": {}, "links": []}
   ],
 
   "routers": [

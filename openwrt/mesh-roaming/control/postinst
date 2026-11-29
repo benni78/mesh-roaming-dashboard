@@ -21,6 +21,28 @@ if [ "$(uci -q get mesh-roaming.main)" = "global" ]; then
 		uci set mesh-roaming.main.config_version=31
 		uci commit mesh-roaming
 	fi
+	# 3.6 (#22): Kartenpunkte vom Typ "switch" werden zu Switches mit Ports
+	# (LuCI: Seite "Switches"); 8 Ports, nicht ausgelesen.
+	if [ "$cv" -lt 32 ]; then
+		for n in $(uci -q -X show mesh-roaming | sed -n "s/^mesh-roaming\.\([^.=]*\)=node$/\1/p"); do
+			typ=$(uci -q get mesh-roaming.$n.type)
+			[ -z "$typ" ] || [ "$typ" = "switch" ] || continue
+			id=$(uci -q get mesh-roaming.$n.id)
+			[ -n "$id" ] || continue
+			s=$(uci add mesh-roaming switch)
+			uci set mesh-roaming.$s.id="$id"
+			uci set mesh-roaming.$s.name="$(uci -q get mesh-roaming.$n.name || echo "$id")"
+			x=$(uci -q get mesh-roaming.$n.map_x)
+			[ -n "$x" ] && uci set mesh-roaming.$s.map_x="$x"
+			uci set mesh-roaming.$s.ports=8
+			uci set mesh-roaming.$s.method=none
+			[ "$(uci -q get mesh-roaming.$n.disabled)" = "1" ] && uci set mesh-roaming.$s.disabled=1
+			uci delete mesh-roaming.$n
+			logger -t mesh-roaming "Kartenpunkt '$id' in einen Switch mit 8 Ports umgewandelt (LuCI: Switches)"
+		done
+		uci set mesh-roaming.main.config_version=32
+		uci commit mesh-roaming
+	fi
 fi
 
 # Ohne einen einzigen Router den eigenen als Standard eintragen (#8) -

@@ -53,7 +53,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.5"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
+__version__ = "3.6"  # MESH_ROAMING_VERSION - bei Release mit control/Version abgleichen
 
 import base64
 import errno
@@ -65,6 +65,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -202,6 +203,8 @@ DEFAULT_CONFIG = {
     # Sekunden (0 = aus) - batman-adv, 802.11s, LAN (Bridge-Tabelle)
     "links": {
         "interval_sec": 30,
+        # Switches (#22) alle 'switch_interval_sec' Sekunden auslesen
+        "switch_interval_sec": 60,
     },
     # Kanalplan: 'avoid_dfs' = DFS-Kanaele (5250-5730 MHz) mit Abschlag
     # bewerten (Radar erzwingt einen Kanalwechsel). Standard aus - wer nie
@@ -216,6 +219,11 @@ DEFAULT_CONFIG = {
     # "map_y", "type": "switch"}]. LAN-Verbindungen, hinter denen mehrere
     # Router haengen, enden an einem Switch-Punkt.
     "map_nodes": [],
+    # Switches (#22): [{"id", "name", "model", "ports": 8, "map_x": None,
+    # "method": "none"|"nsdp"|"snmp", "ip", "snmp_community", "snmp_version":
+    # "2c"|"1", "port_labels": {"1": "Internet"}, "links": [{"port": 8,
+    # "switch": "<id>", "peer_port": 1}]}]. Router: "switch"/"switch_port".
+    "switches": [],
     "routers": [],
     # Benutzername/Passwort und TLS sind optional - leer/None = anonym bzw.
     # unverschluesselt. "port": None = Standardport (1883, mit TLS 8883).
@@ -298,6 +306,26 @@ def load_config(path):
         if r["role"] not in ROLES:
             raise SystemExit("Router %s in %s: unbekannte Rolle %r (erlaubt: %s)"
                              % (r["id"], path, r["role"], ", ".join(ROLES)))
+        r.setdefault("switch", None)
+        r.setdefault("switch_port", None)
+
+    seen_sw = set()
+    switches = []
+    for s in cfg.get("switches") or []:
+        if not s.get("id") or s["id"] in seen_sw or s.get("disabled"):
+            continue
+        seen_sw.add(s["id"])
+        s.setdefault("name", s["id"])
+        try:
+            s["ports"] = max(1, min(64, int(s.get("ports") or 8)))
+        except (TypeError, ValueError):
+            s["ports"] = 8
+        if s.get("method") not in SWITCH_METHODS:
+            s["method"] = "none"
+        s["port_labels"] = {str(k): str(v) for k, v in (s.get("port_labels") or {}).items() if v}
+        s["links"] = [l for l in (s.get("links") or []) if isinstance(l, dict) and l.get("switch")]
+        switches.append(s)
+    cfg["switches"] = switches
 
     if not cfg.get("ap_ifnames"):
         raise SystemExit("Konfiguration %s: 'ap_ifnames' ist leer." % path)
@@ -312,6 +340,7 @@ def load_config(path):
 # --- Aus der Konfiguration abgeleitete Laufzeit-Werte (siehe main()) -------
 
 ROLES = ("ap", "sensor")
+SWITCH_METHODS = ("none", "nsdp", "snmp")
 
 CONFIG = None
 ROUTERS = {}          # id -> {ip, name, room, map_x, map_y, mgmt_ips, role}
@@ -327,6 +356,8 @@ SCAN_OWN_SSIDS = set()
 SCAN_MAX_AGE_SEC = 900.0
 LINKS_INTERVAL_SEC = 30.0
 MAP_NODES = []
+SWITCHES = []
+SWITCH_INTERVAL_SEC = 60.0
 SSH_USER = "root"
 SSH_KEY = ""
 SSH_CONNECT_TIMEOUT = 5
@@ -1290,6 +1321,594 @@ def link_type_for_iface(iface, mesh_ifs):
     return "bat-lan"
 
 
+# ---- Switches (#22): SNMP und NSDP (nur Standardbibliothek) ------------------
+#
+# SNMP v1/v2c: minimaler Client (BER-Kodierung) fuer GET/GETNEXT/GETBULK.
+# Gelesen werden IF-MIB (Link, Geschwindigkeit, Zaehler), BRIDGE-MIB/Q-BRIDGE-
+# MIB (MAC-Tabelle je Port) und LLDP-MIB (Nachbar-Switches). Aus der MAC-
+# Tabelle bleiben SOFORT nur die MAC-Adressen der eigenen Router und die
+# Anzahl je Port - Client-MACs werden nicht gespeichert.
+#
+# NSDP (Netgear Switch Discovery Protocol, UDP 63321/63322) fuer Netgear-
+# "Plus"-Switches wie den GS308E: Link/Geschwindigkeit und Zaehler je Port.
+# Lesen geht ohne Passwort. Beim GS308Ev4 hat Netgear NSDP ab Firmware
+# 1.0.1.3 entfernt.
+
+class SnmpError(Exception):
+    pass
+
+
+def _ber_len(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def _ber(tag, payload):
+    return bytes([tag]) + _ber_len(len(payload)) + payload
+
+
+def _ber_int(v):
+    return _ber(0x02, v.to_bytes(max(1, (v.bit_length() + 8) // 8), "big", signed=True))
+
+
+def _ber_oid(oid):
+    parts = [int(x) for x in oid.strip(".").split(".")]
+    out = bytearray([parts[0] * 40 + parts[1]])
+    for p in parts[2:]:
+        enc = [p & 0x7F]
+        p >>= 7
+        while p:
+            enc.append(0x80 | (p & 0x7F))
+            p >>= 7
+        out += bytes(reversed(enc))
+    return _ber(0x06, bytes(out))
+
+
+def _ber_parse(data, pos=0):
+    if pos + 2 > len(data):
+        raise SnmpError("Antwort abgeschnitten")
+    tag = data[pos]
+    ln = data[pos + 1]
+    pos += 2
+    if ln & 0x80:
+        k = ln & 0x7F
+        ln = int.from_bytes(data[pos:pos + k], "big")
+        pos += k
+    if pos + ln > len(data):
+        raise SnmpError("Antwort abgeschnitten")
+    return tag, data[pos:pos + ln], pos + ln
+
+
+def _ber_items(payload):
+    pos, out = 0, []
+    while pos < len(payload):
+        tag, val, pos = _ber_parse(payload, pos)
+        out.append((tag, val))
+    return out
+
+
+def _oid_str(b):
+    if not b:
+        return ""
+    parts = [min(b[0] // 40, 2), b[0] - 40 * min(b[0] // 40, 2)]
+    v = 0
+    for x in b[1:]:
+        v = (v << 7) | (x & 0x7F)
+        if not x & 0x80:
+            parts.append(v)
+            v = 0
+    return ".".join(str(p) for p in parts)
+
+
+def _snmp_value(tag, val):
+    if tag == 0x02:
+        return int.from_bytes(val, "big", signed=True)
+    if tag in (0x41, 0x42, 0x43, 0x46):   # Counter32, Gauge32, TimeTicks, Counter64
+        return int.from_bytes(val, "big")
+    if tag == 0x06:
+        return _oid_str(val)
+    if tag == 0x40:                         # IpAddress
+        return ".".join(str(x) for x in val)
+    if tag in (0x05, 0x80, 0x81, 0x82):     # NULL, noSuchObject/-Instance, endOfMibView
+        return None
+    return bytes(val)
+
+
+def snmp_request(ip, community, oids, pdu_type=0xA0, version=1, port=161, timeout=2.0, retries=1,
+                 max_rep=20):
+    """Eine SNMP-Anfrage (0xA0 GET, 0xA1 GETNEXT, 0xA5 GETBULK) ->
+    [(oid, tag, wert)]. version: 0 = v1, 1 = v2c."""
+    reqid = int.from_bytes(os.urandom(3), "big") + 1
+    vbs = b"".join(_ber(0x30, _ber_oid(o) + b"\x05\x00") for o in oids)
+    if pdu_type == 0xA5:
+        hdr = _ber_int(reqid) + _ber_int(0) + _ber_int(max_rep)
+    else:
+        hdr = _ber_int(reqid) + _ber_int(0) + _ber_int(0)
+    msg = _ber(0x30, _ber_int(version) + _ber(0x04, str(community).encode("utf-8")) +
+               _ber(pdu_type, hdr + _ber(0x30, vbs)))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(timeout)
+        for _ in range(retries + 1):
+            sock.sendto(msg, (ip, port))
+            deadline = time.monotonic() + timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                sock.settimeout(left)
+                try:
+                    data, _addr = sock.recvfrom(65535)
+                except socket.timeout:
+                    break
+                try:
+                    _tag, body, _ = _ber_parse(data)
+                    items = _ber_items(body)
+                    pdu = _ber_items(items[2][1])
+                    if int.from_bytes(pdu[0][1], "big", signed=True) != reqid:
+                        continue
+                    err = int.from_bytes(pdu[1][1], "big", signed=True)
+                    out = []
+                    for _t, vb in _ber_items(pdu[3][1]):
+                        (_ot, oidb), (vt, vv) = _ber_items(vb)[:2]
+                        out.append((_oid_str(oidb), vt, _snmp_value(vt, vv)))
+                except (IndexError, ValueError) as e:
+                    raise SnmpError("ungueltige Antwort: %s" % e)
+                if err == 2 and pdu_type != 0xA0:
+                    return []           # v1: noSuchName = Ende der Tabelle
+                if err:
+                    raise SnmpError("SNMP-Fehler %d" % err)
+                return out
+    finally:
+        sock.close()
+    raise SnmpError("keine Antwort von %s (SNMP, Community pruefen)" % ip)
+
+
+def snmp_walk(ip, community, base, version=1, max_rows=3000, **kw):
+    """Teilbaum unter 'base' -> [(suffix, tag, wert)]."""
+    out, cur, prefix = [], base, base + "."
+    while len(out) < max_rows:
+        vbs = snmp_request(ip, community, [cur], 0xA5 if version >= 1 else 0xA1, version, **kw)
+        if not vbs:
+            break
+        done = False
+        for oid, tag, val in vbs:
+            if tag == 0x82 or not oid.startswith(prefix) or oid == cur:
+                done = True
+                break
+            out.append((oid[len(prefix):], tag, val))
+            cur = oid
+        if done:
+            break
+    return out
+
+
+def _mac_from_oid(suffix):
+    parts = suffix.split(".")[-6:]
+    try:
+        return ":".join("%02x" % int(p) for p in parts) if len(parts) == 6 else None
+    except ValueError:
+        return None
+
+
+def _as_text(v):
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace").strip("\x00 ").strip()
+    return "" if v is None else str(v)
+
+
+def _as_mac(v):
+    if isinstance(v, bytes) and len(v) == 6:
+        return ":".join("%02x" % b for b in v)
+    m = _MAC_RE.search(_as_text(v).replace("-", ":"))
+    return m.group(1).lower() if m else None
+
+
+def _port_num(v):
+    m = re.search(r"(\d+)\s*$", _as_text(v))
+    return int(m.group(1)) if m else None
+
+
+SNMP_OIDS = {
+    "sysDescr": "1.3.6.1.2.1.1.1.0",
+    "sysName": "1.3.6.1.2.1.1.5.0",
+    "bridgeAddr": "1.3.6.1.2.1.17.1.1.0",
+    "ifDescr": "1.3.6.1.2.1.2.2.1.2",
+    "ifType": "1.3.6.1.2.1.2.2.1.3",
+    "ifSpeed": "1.3.6.1.2.1.2.2.1.5",
+    "ifOperStatus": "1.3.6.1.2.1.2.2.1.8",
+    "ifInOctets": "1.3.6.1.2.1.2.2.1.10",
+    "ifInErrors": "1.3.6.1.2.1.2.2.1.14",
+    "ifOutOctets": "1.3.6.1.2.1.2.2.1.16",
+    "ifName": "1.3.6.1.2.1.31.1.1.1.1",
+    "ifHCInOctets": "1.3.6.1.2.1.31.1.1.1.6",
+    "ifHCOutOctets": "1.3.6.1.2.1.31.1.1.1.10",
+    "ifHighSpeed": "1.3.6.1.2.1.31.1.1.1.15",
+    "basePortIfIndex": "1.3.6.1.2.1.17.1.4.1.2",
+    "dot1dTpFdbPort": "1.3.6.1.2.1.17.4.3.1.2",
+    "dot1qTpFdbPort": "1.3.6.1.2.1.17.7.1.2.2.1.2",
+    "lldpRemChassisId": "1.0.8802.1.1.2.1.4.1.1.5",
+    "lldpRemPortId": "1.0.8802.1.1.2.1.4.1.1.7",
+    "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
+}
+
+
+def snmp_read_switch(ip, community, version="2c", router_macs=None, timeout=2.0):
+    """Liest einen Switch per SNMP. -> {"model", "name", "mac", "ports":
+    {n: {up, mbit, rx, tx, errors, name}}, "fdb": {n: {"count", "routers"}},
+    "lldp": [...]}. Aus der MAC-Tabelle bleiben nur Router-Zuordnungen und
+    die Anzahl je Port."""
+    v = 0 if str(version).strip() in ("1", "v1") else 1
+    router_macs = router_macs or {}
+
+    def walk(name):
+        try:
+            return {k: val for k, _t, val in snmp_walk(ip, community, SNMP_OIDS[name], v, timeout=timeout)}
+        except SnmpError:
+            return {}
+
+    scal = {oid: val for oid, _t, val in snmp_request(
+        ip, community, [SNMP_OIDS["sysDescr"], SNMP_OIDS["sysName"]], 0xA0, v, timeout=timeout)}
+    try:
+        baddr = snmp_request(ip, community, [SNMP_OIDS["bridgeAddr"]], 0xA0, v, timeout=timeout)
+    except SnmpError:
+        baddr = []
+    if_type = walk("ifType")
+    oper = walk("ifOperStatus")
+    high = walk("ifHighSpeed")
+    speed = walk("ifSpeed") if not high else {}
+    names = walk("ifName") or walk("ifDescr")
+    rx = walk("ifHCInOctets") or walk("ifInOctets")
+    tx = walk("ifHCOutOctets") or walk("ifOutOctets")
+    errs = walk("ifInErrors")
+    base_if = walk("basePortIfIndex")
+    if base_if:
+        port_if = {int(k): int(val) for k, val in base_if.items() if str(k).isdigit() and isinstance(val, int)}
+    else:
+        eth = sorted(int(k) for k, t in if_type.items() if t in (6, 117) and str(k).isdigit())
+        port_if = {i + 1: idx for i, idx in enumerate(eth)}
+    ports = {}
+    for p, idx in port_if.items():
+        k = str(idx)
+        up = oper.get(k) == 1
+        mbit = high.get(k) or (speed.get(k) // 1000000 if isinstance(speed.get(k), int) else None)
+        ports[p] = {"up": up, "mbit": (mbit or None) if up else None, "rx": rx.get(k), "tx": tx.get(k),
+                    "errors": errs.get(k), "name": _as_text(names.get(k))}
+    fdb = {}
+    raw = walk("dot1dTpFdbPort") or walk("dot1qTpFdbPort")
+    for suffix, port in raw.items():
+        mac = _mac_from_oid(suffix)
+        if not mac or not isinstance(port, int) or port <= 0:
+            continue
+        e = fdb.setdefault(port, {"count": 0, "routers": set()})
+        e["count"] += 1
+        if mac in router_macs:
+            e["routers"].add(router_macs[mac])
+    raw = None  # Client-MACs nicht aufbewahren
+    for e in fdb.values():
+        e["routers"] = sorted(e["routers"])
+    lldp = []
+    chassis = walk("lldpRemChassisId")
+    if chassis:
+        rport = walk("lldpRemPortId")
+        rname = walk("lldpRemSysName")
+        for suffix, ch in chassis.items():
+            parts = suffix.split(".")
+            if len(parts) < 3:
+                continue
+            lldp.append({"port": int(parts[1]), "chassis": _as_mac(ch) or _as_text(ch),
+                         "port_id": _as_text(rport.get(suffix)), "sys_name": _as_text(rname.get(suffix))})
+    return {"model": _as_text(scal.get(SNMP_OIDS["sysDescr"])),
+            "name": _as_text(scal.get(SNMP_OIDS["sysName"])),
+            "mac": _as_mac(baddr[0][2]) if baddr and baddr[0][2] is not None else None,
+            "ports": ports, "fdb": fdb, "lldp": lldp, "method": "snmp"}
+
+
+NSDP_CLIENT_PORT, NSDP_SERVER_PORT = 63321, 63322
+NSDP_SPEEDS = {0: None, 1: 10, 2: 10, 3: 100, 4: 100, 5: 1000, 6: 10000}
+NSDP_READ_TLVS = (0x0001, 0x0003, 0x0004, 0x0006, 0x000D, 0x6000, 0x0C00, 0x1000)
+
+
+def _host_mac():
+    try:
+        for n in sorted(os.listdir("/sys/class/net")):
+            if n == "lo":
+                continue
+            with open("/sys/class/net/%s/address" % n) as f:
+                mac = f.read().strip()
+            if _MAC_RE.fullmatch(mac) and mac != "00:00:00:00:00:00":
+                return bytes(int(x, 16) for x in mac.split(":"))
+    except OSError:
+        pass
+    return b"\x02" + os.urandom(5)
+
+
+def nsdp_build_request(host_mac, seq, tlvs=NSDP_READ_TLVS):
+    hdr = struct.pack(">BBHI6s6sHH4sI", 1, 1, 0, 0, host_mac, b"\x00" * 6, 0, seq, b"NSDP", 0)
+    return hdr + b"".join(struct.pack(">HH", t, 0) for t in tlvs) + struct.pack(">HH", 0xFFFF, 0)
+
+
+def nsdp_parse(data):
+    """NSDP-Antwort -> {"mac", "ip", "model", "name", "fw", "result", "seq",
+    "ports": {n: {up, mbit, rx, tx, errors}}} oder None."""
+    if len(data) < 32 or data[24:28] != b"NSDP" or data[1] != 2:
+        return None
+    result = struct.unpack(">H", data[2:4])[0]
+    seq = struct.unpack(">H", data[22:24])[0]
+    out = {"mac": ":".join("%02x" % b for b in data[14:20]), "result": result, "seq": seq,
+           "ports": {}, "method": "nsdp"}
+    pos = 32
+    while pos + 4 <= len(data):
+        t, ln = struct.unpack(">HH", data[pos:pos + 4])
+        pos += 4
+        if t == 0xFFFF:
+            break
+        v = data[pos:pos + ln]
+        pos += ln
+        if t == 0x0001:
+            out["model"] = _as_text(v)
+        elif t == 0x0003:
+            out["name"] = _as_text(v)
+        elif t == 0x0006 and ln == 4:
+            out["ip"] = ".".join(str(b) for b in v)
+        elif t == 0x000D:
+            out["fw"] = _as_text(v)
+        elif t == 0x6000 and ln >= 1:
+            out["port_count"] = v[0]
+        elif t == 0x0C00 and ln >= 2:
+            p = out["ports"].setdefault(v[0], {})
+            p["up"] = v[1] != 0
+            p["mbit"] = NSDP_SPEEDS.get(v[1])
+        elif t == 0x1000 and ln >= 49:
+            vals = struct.unpack(">6Q", v[1:49])
+            p = out["ports"].setdefault(v[0], {})
+            p["rx"], p["tx"], p["errors"] = vals[0], vals[1], vals[5]
+    return out
+
+
+def nsdp_query(targets=(), timeout=2.0):
+    """Fragt alle NSDP-Switches im Netz (Broadcast) und zusaetzlich die
+    angegebenen IPs direkt ab -> {ip: antwort}."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("", NSDP_CLIENT_PORT))
+        seq = int.from_bytes(os.urandom(2), "big") or 1
+        pkt = nsdp_build_request(_host_mac(), seq)
+        try:
+            sock.sendto(pkt, ("255.255.255.255", NSDP_SERVER_PORT))
+        except OSError:
+            pass
+        for ip in targets:
+            if ip:
+                sock.sendto(pkt, (ip, NSDP_SERVER_PORT))
+        res = {}
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            sock.settimeout(left)
+            try:
+                data, addr = sock.recvfrom(65535)
+            except socket.timeout:
+                break
+            r = nsdp_parse(data)
+            if r and r["seq"] == seq:
+                res[addr[0]] = r
+                if r.get("ip"):
+                    res[r["ip"]] = r
+        return res
+    finally:
+        sock.close()
+
+
+def switch_reading(raw):
+    """Antwort von NSDP/SNMP -> gespeicherte Form (ohne Client-MACs)."""
+    if raw.get("method") == "nsdp" and raw.get("result"):
+        return {"error": "Switch lehnt das Auslesen ab (NSDP-Fehler %d)" % raw["result"]}
+    return {k: raw.get(k) for k in ("model", "name", "mac", "fw", "ports", "fdb", "lldp", "method")}
+
+
+def probe_switch(ip, community="public", version="2c"):
+    """Fuer LuCI ("Switch pruefen"): was liefert der Switch per NSDP/SNMP?
+    Ohne MAC-Adressen von Clients - nur Anzahlen."""
+    out = {"ip": ip}
+    try:
+        r = nsdp_query([ip], timeout=2.0).get(ip)
+        if not r:
+            out["nsdp"] = {"ok": False, "error": "keine Antwort"}
+        elif r.get("result"):
+            out["nsdp"] = {"ok": False, "error": "Fehler %d (Anmeldung noetig?)" % r["result"]}
+        else:
+            out["nsdp"] = {"ok": True, "model": r.get("model"), "name": r.get("name"), "fw": r.get("fw"),
+                           "ports": len(r.get("ports") or {}) or r.get("port_count"),
+                           "links": {p: v.get("mbit") for p, v in sorted((r.get("ports") or {}).items()) if v.get("up")}}
+    except OSError as e:
+        out["nsdp"] = {"ok": False, "error": str(e)}
+    try:
+        r = snmp_read_switch(ip, community, version)
+        out["snmp"] = {"ok": True, "model": r.get("model"), "name": r.get("name"), "ports": len(r["ports"]),
+                       "links": {p: v.get("mbit") for p, v in sorted(r["ports"].items()) if v.get("up")},
+                       "mac_table": sum(e["count"] for e in r["fdb"].values()) if r["fdb"] else 0,
+                       "lldp": len(r["lldp"])}
+    except (SnmpError, OSError) as e:
+        out["snmp"] = {"ok": False, "error": str(e)}
+    return out
+
+
+def router_wired(link_data):
+    """Kabel-Ports eines Routers (aus LINKS_CMD) -> {"up", "mbit"} oder
+    None, wenn (noch) keine Daten vorliegen."""
+    ports = (link_data or {}).get("ports") or {}
+    if not ports:
+        return None
+    ups = [p for n, p in ports.items() if not _WIRELESS_PORT_RE.match(n) and p.get("up")]
+    speeds = [p["speed"] for p in ups if p.get("speed")]
+    return {"up": bool(ups), "mbit": max(speeds) if speeds else None}
+
+
+def switch_topology(switches, sw_data, routers, links):
+    """Switches, Ports und Router-Anschluesse (#22).
+
+    switches: Konfiguration, sw_data: {id: gelesene Werte}, routers:
+    {rid: Router-Konfiguration}, links: {rid: Verbindungsdaten}.
+    Eingetragene Zuordnungen haben Vorrang; was der Switch anders meldet,
+    erscheint als Hinweis (nichts wird ueberschrieben).
+    -> {"switches": [...], "attach": {rid: {...}}, "hints": [...]}"""
+    hints = []
+    by_id = {s["id"]: s for s in switches}
+
+    def sname(sid):
+        return (by_id.get(sid) or {}).get("name") or sid
+
+    def rname(rid):
+        return (routers.get(rid) or {}).get("name") or rid
+
+    # Verbindungen zwischen Switches: eingetragen, sonst per LLDP erkannt
+    sw_links = {}
+    for s in switches:
+        for l in s.get("links") or []:
+            try:
+                p, q = int(l.get("port")), int(l.get("peer_port") or 0) or None
+            except (TypeError, ValueError):
+                continue
+            t = l.get("switch")
+            if t not in by_id or t == s["id"]:
+                continue
+            sw_links[(s["id"], p)] = (t, q, "config")
+            if q:
+                sw_links.setdefault((t, q), (s["id"], p, "config"))
+    mac_to_sw = {d.get("mac"): sid for sid, d in sw_data.items() if d.get("mac")}
+    for sid, d in sw_data.items():
+        for l in d.get("lldp") or []:
+            tid = mac_to_sw.get(l.get("chassis"))
+            if not tid or tid == sid or tid not in by_id:
+                continue
+            q = _port_num(l.get("port_id"))
+            key = (sid, l["port"])
+            cur = sw_links.get(key)
+            if cur is None:
+                sw_links[key] = (tid, q, "detected")
+            elif cur[0] != tid or (q and cur[1] and cur[1] != q):
+                hints.append("%s Port %d: laut LLDP verbunden mit %s Port %s (eingetragen: %s Port %s)"
+                             % (sname(sid), l["port"], sname(tid), q or "?", sname(cur[0]), cur[1] or "?"))
+            if q and (tid, q) not in sw_links:
+                sw_links[(tid, q)] = (sid, l["port"], "detected")
+
+    # Router an Switch-Ports erkennen (MAC-Tabelle): je Router der Port mit
+    # den wenigsten Eintraegen; Uplinks zu anderen Switches zaehlen nicht.
+    cand = {}
+    for sid, d in sw_data.items():
+        if sid not in by_id:
+            continue
+        for p, info in (d.get("fdb") or {}).items():
+            p = int(p)
+            if (sid, p) in sw_links or p > by_id[sid]["ports"]:
+                continue
+            for rid in info.get("routers") or []:
+                cand.setdefault(rid, []).append((info.get("count") or 0, sid, p))
+    detected = {}
+    for rid, c in cand.items():
+        w = router_wired(links.get(rid))
+        if w is not None and not w["up"]:
+            continue  # Router ohne Kabel: nur ueber das Mesh sichtbar
+        c.sort()
+        detected[rid] = (c[0][1], c[0][2])
+    claims = {}
+    for rid, key in detected.items():
+        claims.setdefault(key, []).append(rid)
+    for key, rids in claims.items():
+        if len(rids) > 1:   # z. B. ungemanagter Switch dazwischen
+            for rid in rids:
+                detected.pop(rid, None)
+
+    attach = {}
+    for rid, r in routers.items():
+        cfg_sw, det = r.get("switch"), detected.get(rid)
+        try:
+            cfg_port = int(r.get("switch_port") or 0)
+        except (TypeError, ValueError):
+            cfg_port = 0
+        if cfg_sw in by_id and 0 < cfg_port <= by_id[cfg_sw]["ports"]:
+            a = {"switch": cfg_sw, "port": cfg_port, "source": "config"}
+            if det and det != (cfg_sw, cfg_port):
+                a["hint"] = "laut %s an Port %d (eingetragen: %s Port %d)" % (sname(det[0]), det[1], sname(cfg_sw), cfg_port)
+        elif det:
+            a = {"switch": det[0], "port": det[1], "source": "detected"}
+        else:
+            continue
+        w = router_wired(links.get(rid))
+        pi = ((sw_data.get(a["switch"]) or {}).get("ports") or {}).get(a["port"]) or {}
+        a["router_mbit"] = w["mbit"] if w else None
+        a["switch_mbit"] = pi.get("mbit")
+        a["up"] = pi["up"] if "up" in pi else (w["up"] if w else None)
+        a["mbit"] = a["switch_mbit"] or a["router_mbit"]
+        if a["switch_mbit"] and a["router_mbit"] and a["switch_mbit"] != a["router_mbit"]:
+            msg = "Router meldet %d Mbit/s, Switch-Port %d Mbit/s – Kabel richtig eingetragen?" % (
+                a["router_mbit"], a["switch_mbit"])
+            a["hint"] = (a["hint"] + "; " + msg) if a.get("hint") else msg
+        if a.get("hint"):
+            hints.append("%s: %s" % (rname(rid), a["hint"]))
+        attach[rid] = a
+
+    out = []
+    for s in switches:
+        d = sw_data.get(s["id"]) or {}
+        ports = []
+        for n in range(1, s["ports"] + 1):
+            pi = (d.get("ports") or {}).get(n) or {}
+            e = {"n": n, "up": pi.get("up"), "mbit": pi.get("mbit"), "rx": pi.get("rx"), "tx": pi.get("tx"),
+                 "errors": pi.get("errors"), "label": (s.get("port_labels") or {}).get(str(n)),
+                 "macs": ((d.get("fdb") or {}).get(n) or {}).get("count")}
+            link = sw_links.get((s["id"], n))
+            if link:
+                e["switch"], e["peer_port"], e["source"] = link
+            rids = [rid for rid, a in attach.items() if a["switch"] == s["id"] and a["port"] == n]
+            if rids:
+                e["router"] = rids[0]
+            ports.append(e)
+        status = "off" if s["method"] == "none" else ("error" if d.get("error") or not d else "ok")
+        out.append({"id": s["id"], "name": s.get("name") or s["id"], "model": s.get("model") or d.get("model"),
+                    "method": s["method"], "map_x": s.get("map_x"), "ports": ports, "status": status,
+                    "error": d.get("error") if s["method"] != "none" else None,
+                    "fw": d.get("fw"), "at": d.get("at")})
+    return {"switches": out, "attach": attach, "hints": hints}
+
+
+def switch_worker(stop_event):
+    """Liest alle Switches mit Methode nsdp/snmp regelmaessig aus (#22)."""
+    while not stop_event.is_set():
+        router_macs = STATE.router_mac_owner()
+        nsdp_sw = [s for s in SWITCHES if s["method"] == "nsdp"]
+        if nsdp_sw:
+            err = None
+            try:
+                res = nsdp_query([s.get("ip") for s in nsdp_sw])
+            except OSError as e:
+                res, err = {}, "NSDP: %s" % e
+            for s in nsdp_sw:
+                r = res.get(s.get("ip")) if s.get("ip") else (
+                    next(iter({id(v): v for v in res.values()}.values())) if len({id(v) for v in res.values()}) == 1 else None)
+                STATE.update_switch(s["id"], switch_reading(r) if r else
+                                    {"error": err or "keine NSDP-Antwort (bei GS308Ev4 ab Firmware 1.0.1.3 nicht mehr verfuegbar)"})
+        for s in SWITCHES:
+            if s["method"] != "snmp" or stop_event.is_set():
+                continue
+            if not s.get("ip"):
+                STATE.update_switch(s["id"], {"error": "keine IP-Adresse eingetragen"})
+                continue
+            try:
+                STATE.update_switch(s["id"], switch_reading(snmp_read_switch(
+                    s["ip"], s.get("snmp_community") or "public", s.get("snmp_version") or "2c", router_macs)))
+            except (SnmpError, OSError) as e:
+                STATE.update_switch(s["id"], {"error": str(e)})
+        stop_event.wait(SWITCH_INTERVAL_SEC)
+
+
 # ---- Kanalplan (#17) ---------------------------------------------------------
 
 DFS_LO, DFS_HI = 5250, 5730
@@ -1684,6 +2303,7 @@ class MeshState:
         self.scan_freqs = {}     # rid -> Menge unterstuetzter Frequenzen
         self.scan_done = {}      # rid -> {freq: zeitpunkt aktiv gescannt}
         self.links = {}          # rid -> Verbindungsdaten (#4), Client-MACs verworfen
+        self.switch_data = {}    # Switch-ID -> ausgelesene Werte (#22), ohne Client-MACs
         self.scan_meshcfg = {}   # rid -> [{"band", "mesh_id"}] aus der Konfiguration (#20)
         self.scan_active = {}    # rid -> ob der letzte Scan aktiv Kanaele gescannt hat
         self.scan_power = {}     # rid -> {freq: hoechste Sendeleistung dBm} (#19, nur Hinweis)
@@ -2221,6 +2841,10 @@ class MeshState:
                 "version": __version__,
                 "generatedAt": int(max(self.generated_at.values()) * 1000) if self.generated_at else 0,
                 "routerStatus": router_status,
+                # Switches (#22): "ok", "pending" oder Fehlertext
+                "switchStatus": {s["id"]: ("pending" if s["id"] not in self.switch_data else
+                                           self.switch_data[s["id"]].get("error") or "ok")
+                                 for s in SWITCHES if s["method"] != "none"},
             }
 
     def client_counts_per_router(self):
@@ -2365,10 +2989,25 @@ class MeshState:
             data["at"] = time.time()
             self.links[rid] = data
 
+    def router_mac_owner(self):
+        """MAC-Adresse -> Router-ID (alle Interfaces aller Router)."""
+        with self.lock:
+            owner = {}
+            for rid, d in self.links.items():
+                for mac in (d.get("macs") or {}).values():
+                    owner.setdefault(mac, rid)
+            return owner
+
+    def update_switch(self, sid, data):
+        data["at"] = time.time()
+        with self.lock:
+            self.switch_data[sid] = data
+
     def links_snapshot(self):
         """Kanten zwischen Routern (#4) fuer data.json/MQTT."""
         with self.lock:
             links = {rid: d for rid, d in self.links.items() if rid in ROUTERS}
+            sw_data = dict(self.switch_data)
         owner = {}
         for rid, d in links.items():
             for mac in (d.get("macs") or {}).values():
@@ -2377,7 +3016,7 @@ class MeshState:
 
         def add(a, b, typ, used, mbit=None, signal=None, via=None, band=None):
             if a == b:
-                return
+                return None
             x, y = sorted((a, b))
             e = edges.setdefault((x, y, typ), {"a": x, "b": y, "type": typ, "used": False, "mbit": None,
                                                 "signal": None, "via": [], "band": band})
@@ -2390,6 +3029,12 @@ class MeshState:
                 e["via"].append(via)
             if band and not e.get("band"):
                 e["band"] = band
+            return e
+
+        def rate(e, rid, mbit):
+            # Linkgeschwindigkeit je Richtung (#22): TX-Bitrate von rid zum Peer
+            if e is not None and mbit:
+                e.setdefault("rates", {})[rid] = mbit
 
         for rid, d in links.items():
             mesh_ifs = d.get("mesh_ifs") or {}
@@ -2410,9 +3055,10 @@ class MeshState:
                     if not peer or (pe.get("plink") and pe["plink"] != "ESTAB"):
                         continue
                     if (min(rid, peer), max(rid, peer), "bat-wifi") in edges:
-                        add(rid, peer, "bat-wifi", False, signal=pe["signal"], band=band)
+                        e = add(rid, peer, "bat-wifi", False, signal=pe["signal"], band=band)
                     else:
-                        add(rid, peer, "mesh", True, mbit=pe["tx_mbit"], signal=pe["signal"], via=ifname, band=band)
+                        e = add(rid, peer, "mesh", True, mbit=pe["tx_mbit"], signal=pe["signal"], via=ifname, band=band)
+                    rate(e, rid, pe.get("tx_mbit"))
         # LAN: welche anderen Router sieht ein Router hinter welchem Kabel-Port?
         nodes = [dict(n) for n in MAP_NODES]
         switch = next((n for n in nodes if n.get("type", "switch") == "switch"), None)
@@ -2454,8 +3100,10 @@ class MeshState:
                     if pname not in e["via"]:
                         e["via"].append(pname)
         mesh_ids = sorted({m for d in links.values() for m in d.get("mesh_ids") or []})
-        return {"enabled": LINKS_INTERVAL_SEC > 0, "edges": list(edges.values()), "nodes": nodes,
-                "mesh_ids": mesh_ids}
+        topo = switch_topology(SWITCHES, sw_data, ROUTERS, links)
+        return {"enabled": LINKS_INTERVAL_SEC > 0 or bool(SWITCHES), "edges": list(edges.values()), "nodes": nodes,
+                "mesh_ids": mesh_ids, "switches": topo["switches"], "attach": topo["attach"],
+                "hints": topo["hints"]}
 
     def plan_snapshot(self, links):
         """Gemeinsamer Kanalplan (#17), zwischengespeichert bis neue Daten."""
@@ -2805,6 +3453,17 @@ def link_mqtt_values(links):
     for e in (links or {}).get("edges") or []:
         if e.get("mbit") is not None:
             out.append(("%s/link/%s/%s" % (e["a"], e["b"], e["type"]), str(round(e["mbit"], 1))))
+    # Switches (#22): <base>/switch/<id>/<port>/mbit (0 = kein Link) und
+    # <base>/<router>/link/<switch>/lan
+    for s in (links or {}).get("switches") or []:
+        if s.get("status") != "ok":
+            continue
+        for p in s.get("ports") or []:
+            if p.get("up") is not None:
+                out.append(("switch/%s/%d/mbit" % (s["id"], p["n"]), str(p.get("mbit") or 0) if p.get("up") else "0"))
+    for rid, a in ((links or {}).get("attach") or {}).items():
+        if a.get("mbit"):
+            out.append(("%s/link/%s/lan" % (rid, a["switch"]), str(a["mbit"])))
     return out
 
 
@@ -2867,6 +3526,9 @@ def public_config():
         ],
         "map_nodes": [{k: n.get(k) for k in ("id", "name", "map_x", "map_y", "type")}
                       for n in (CONFIG.get("map_nodes") or []) if n.get("id")],
+        # ohne IP/Community (#22)
+        "switches": [{k: s.get(k) for k in ("id", "name", "model", "ports", "map_x", "method")}
+                     for s in SWITCHES],
         "roaming": CONFIG["roaming"],
         "signal": CONFIG["signal"],
         "map": CONFIG["map"],
@@ -3043,6 +3705,7 @@ def main():
     global CONFIG, STATE, ROUTERS, AP_IFNAMES, UTIL_WINDOW_SEC, REMOTE_CMDS
     global SCAN_INTERVAL_SEC, SCAN_TRIGGER, SCAN_PER_CYCLE, SCAN_OWN_SSIDS, SCAN_MAX_AGE_SEC
     global LINKS_INTERVAL_SEC, MAP_NODES, PLAN_AVOID_DFS, PLAN_AVOID_UNII3
+    global SWITCHES, SWITCH_INTERVAL_SEC
     global SSH_USER, SSH_KEY, SSH_CONNECT_TIMEOUT, SSH_COMMAND_TIMEOUT
     global USE_CONTROL_MASTER, CONTROL_PERSIST, POLL_INTERVAL_SEC
     global HTTP_BIND, HTTP_PORT, DB_PATH, RUNTIME_DIR, HTML_PATH, LOG_MAX
@@ -3054,6 +3717,11 @@ def main():
 
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"):
         print("mesh_roaming_pi.py (mesh-roaming-dashboard) %s" % __version__)
+        return
+    if len(sys.argv) > 2 and sys.argv[1] == "--probe-switch":
+        # LuCI "Switch pruefen" (#22): --probe-switch <ip> [community] [1|2c]
+        args = sys.argv[2:] + [None, None]
+        print(json.dumps(probe_switch(args[0], args[1] or "public", args[2] or "2c"), ensure_ascii=False))
         return
 
     # Alle vom Dienst angelegten Dateien (SQLite-DB, known_hosts,
@@ -3082,6 +3750,8 @@ def main():
         SCAN_MAX_AGE_SEC = max(SCAN_MAX_AGE_SEC, rounds * SCAN_INTERVAL_SEC * 1.5)
     LINKS_INTERVAL_SEC = float((CONFIG.get("links") or {}).get("interval_sec") or 0)
     MAP_NODES = [n for n in (CONFIG.get("map_nodes") or []) if n.get("id")]
+    SWITCHES = CONFIG.get("switches") or []
+    SWITCH_INTERVAL_SEC = max(10.0, float((CONFIG.get("links") or {}).get("switch_interval_sec") or 60))
     PLAN_AVOID_DFS = bool((CONFIG.get("plan") or {}).get("avoid_dfs"))
     PLAN_AVOID_UNII3 = bool((CONFIG.get("plan") or {}).get("avoid_unii3", True))
 
@@ -3144,6 +3814,11 @@ def main():
             target=router_worker, args=(rid, r["ip"], stop_event, bool(r.get("local")), r.get("role", "ap")),
             daemon=True, name="poll-%s" % rid,
         )
+        t.start()
+        threads.append(t)
+
+    if any(s["method"] != "none" for s in SWITCHES):
+        t = threading.Thread(target=switch_worker, args=(stop_event,), daemon=True, name="switches")
         t.start()
         threads.append(t)
 

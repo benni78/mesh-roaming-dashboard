@@ -225,6 +225,13 @@
   .link-legend{margin-top:8px;padding-top:8px;}
   .link-swatch{display:inline-block;width:22px;height:0;border-top:3px solid;flex:none;}
   .link-swatch.dashed{border-top-style:dashed;}
+  .port-swatch{display:inline-block;width:12px;height:9px;border-radius:2px;flex:none;}
+  .link-speed{font-family:var(--font-mono);font-size:9px;fill:var(--text-secondary);paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round;}
+  .link-speed.warn{fill:var(--warn);}
+  .sw-name{font-family:var(--font-mono);font-size:11px;fill:var(--text-primary);}
+  .sw-port-n{font-family:var(--font-mono);font-size:9px;fill:#0d1317;font-weight:600;pointer-events:none;}
+  .sw-port-sub{font-family:var(--font-mono);font-size:9px;fill:var(--text-muted);}
+  .link-hints{width:100%;font-size:11.5px;color:var(--warn);line-height:1.5;}
   .link-toggle{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;}
   .plan-table{width:100%;border-collapse:collapse;font-size:12.5px;}
   .plan-table th{text-align:left;font-weight:600;color:var(--text-secondary);font-size:11px;text-transform:uppercase;
@@ -496,7 +503,6 @@
   var MAP_NODES = [];    // weitere Kartenpunkte (z. B. Switch) aus /config.json
   var optoutList = [];   // Sperrliste (#3): [{mac, source: "web"|"config"}]
   var VB_W = 900, VB_H = 600;   // Groesse des Lageplans (viewBox ohne LAN-Streifen)
-  var LAN_STRIP = 46;           // #21: Streifen unter dem Plan fuer die LAN-Sammelschiene
   var showLinks = true;
   try { showLinks = window.localStorage.getItem('meshRoaming.showLinks') !== '0'; } catch (e) {}
   var scanTabs = document.getElementById('scanTabs');
@@ -743,17 +749,81 @@
     var p = linkNodePos(id);
     return p && p.node ? (p.node.name || id) : id;
   }
-  // #21: LAN-Kabel als Sammelschiene in einem Streifen unter dem Lageplan -
-  // je Router mit Kabelverbindung eine senkrechte Stichleitung nach unten,
-  // ein eingetragener Switch sitzt auf der Schiene. Statt Linien quer ueber
-  // die Karte (die sich mit Funkverbindungen kreuzen).
-  function lanBusParts(edges){
+  // #22: Linienfuehrung im 45°-Raster. LAN verlaesst den Router schraeg nach
+  // unten (rechts/links), Mesh schraeg nach oben; Client-Linien meiden diese
+  // Richtungen (avoidReserved). LAN liegt hinter allen anderen Linien.
+  var STUB_LAN = 18, STUB_MESH = 24, STUB_STEP = 8;
+  var SW_PORT_W = 20, SW_PORT_GAP = 3, SW_PAD = 8, SW_BOX_H = 36, CH_GAP = 8;
+  var reservedAngles = {};   // Router-ID -> belegte Richtungen (Grad), von linkParts()
+  function reserveAngle(id, ang){
+    if (!ROUTER_BY_ID[id]) return;
+    (reservedAngles[id] = reservedAngles[id] || []).push(ang);
+  }
+  function avoidReserved(id, ang){
+    var res = reservedAngles[id];
+    if (!res) return ang;
+    for (var pass = 0; pass < 2; pass++) {
+      res.forEach(function(r){
+        var d = (((ang - r) % 360) + 540) % 360 - 180;
+        if (Math.abs(d) < 14) ang = r + (d >= 0 ? 14 : -14);
+      });
+    }
+    return ang;
+  }
+  function fmtMbit(v){
+    if (v == null) return '';
+    return v >= 1000 ? (Math.round(v / 100) / 10).toString().replace('.', ',') + ' Gbit/s' : Math.round(v) + ' Mbit/s';
+  }
+  function shortMbit(v){
+    if (v == null) return '';
+    return v >= 1000 ? (Math.round(v / 100) / 10).toString().replace('.', ',') + 'G' : Math.round(v) + 'M';
+  }
+  function speedLabel(x, y, text, rotate, warn){
+    if (!text) return '';
+    return '<text class="link-speed'+(warn ? ' warn' : '')+'" x="'+fmt(x)+'" y="'+fmt(y)+'"'+
+      (rotate ? ' transform="rotate(-90 '+fmt(x)+' '+fmt(y)+')"' : ' text-anchor="middle"')+'>'+escapeHtml(text)+'</text>';
+  }
+  function portColor(p){
+    if (p.up === false) return '#3a4850';
+    if (p.up == null) return '#26323a';
+    var mb = p.mbit || 0;
+    return mb >= 1000 ? '#5cc17e' : (mb >= 100 ? '#e8c33d' : (mb ? '#e8853d' : '#9db0b8'));
+  }
+  // Linkgeschwindigkeit einer Funkverbindung: kleinere der beiden Richtungen
+  function edgeSpeed(e){
+    var r = e.rates ? Object.keys(e.rates).map(function(k){ return e.rates[k]; }) : [];
+    return r.length ? Math.min.apply(null, r) : e.mbit;
+  }
+  // Zwei Segmente im 45°-Raster von p nach q (waagerecht/senkrecht + diagonal)
+  function octiPath(p, q){
+    var dx = q.x - p.x, dy = q.y - p.y, adx = Math.abs(dx), ady = Math.abs(dy);
+    var sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, h;
+    if (adx >= ady) h = dy > 0 ? { x:q.x - sx*ady, y:p.y } : { x:p.x + sx*ady, y:q.y };
+    else h = dy > 0 ? { x:p.x, y:q.y - sy*adx } : { x:q.x, y:p.y + sy*adx };
+    return [p, h, q];
+  }
+  function pathD(pts){
+    return pts.map(function(p, i){ return (i ? 'L ' : 'M ')+fmt(p.x)+' '+fmt(p.y); }).join(' ');
+  }
+  function longestMid(pts){
+    var best = null, bl = -1;
+    for (var i = 1; i < pts.length - 2; i++) {
+      var l = Math.abs(pts[i+1].x - pts[i].x) + Math.abs(pts[i+1].y - pts[i].y);
+      if (l > bl) { bl = l; best = { x:(pts[i].x + pts[i+1].x) / 2, y:(pts[i].y + pts[i+1].y) / 2 }; }
+    }
+    return best || { x:(pts[0].x + pts[pts.length-1].x) / 2, y:(pts[0].y + pts[pts.length-1].y) / 2 };
+  }
+
+  // #21 (ohne eingetragene Switches bzw. fuer Router mit unbekanntem Port):
+  // LAN-Kabel als Sammelschiene - Stichleitung 45° schraeg nach unten, dann
+  // senkrecht auf die Schiene.
+  function lanBusParts(edges, busY, skip, title){
     var lanEdges = edges.filter(function(e){ return e.type === 'lan'; });
     if (!lanEdges.length) return null;
-    var busY = VB_H + LAN_STRIP / 2;
     var drops = {}, switches = {};
     function nodeOf(id){
       if (ROUTER_BY_ID[id] && HOST_POS[id]) {
+        if (skip && skip[id]) return null;
         return drops[id] = drops[id] || { id:id, x:HOST_POS[id].x, y:HOST_POS[id].y, up:false, mbit:null, via:[], peers:[] };
       }
       var p = linkNodePos(id);
@@ -777,9 +847,9 @@
     });
     var list = Object.keys(drops).map(function(k){ return drops[k]; }).sort(function(p, q){ return p.x - q.x; });
     if (!list.length) return null;
-    // sehr nahe Router: Stichleitungen leicht versetzen
+    // 45° nach rechts unten; sehr nahe Router: Stichleitung verlaengern
     var lastX = -1e9;
-    list.forEach(function(d){ d.bx = Math.max(d.x, lastX + 8); lastX = d.bx; });
+    list.forEach(function(d){ d.bx = Math.max(d.x + STUB_LAN, lastX + 8); lastX = d.bx; reserveAngle(d.id, 45); });
     var swList = Object.keys(switches).map(function(k){ return switches[k]; });
     var xs = list.map(function(d){ return d.bx; }).concat(swList.map(function(s){ return s.x; }));
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
@@ -789,72 +859,273 @@
     var maxMbit = Math.max.apply(null, list.map(function(d){ return d.mbit || 0; }));
     lines.push('<line x1="'+fmt(x0)+'" y1="'+fmt(busY)+'" x2="'+fmt(x1)+'" y2="'+fmt(busY)+'" stroke="'+col+'" '+
       'stroke-width="'+fmt(linkWidth(maxMbit))+'" stroke-linecap="round" opacity="0.8"'+(anyUp ? '' : ' stroke-dasharray="6,5"')+'>'+
-      '<title>'+escapeHtml('LAN (Kabel)\n' + list.map(function(d){ return linkName(d.id); }).join(', '))+'</title></line>');
-    nodes.push('<text class="host-sub" x="'+fmt(x0)+'" y="'+fmt(busY + 15)+'" text-anchor="start">LAN</text>');
+      '<title>'+escapeHtml((title || 'LAN (Kabel)')+'\n' + list.map(function(d){ return linkName(d.id); }).join(', '))+'</title></line>');
+    nodes.push('<text class="host-sub" x="'+fmt(x0)+'" y="'+fmt(busY + 13)+'" text-anchor="start">'+escapeHtml(title || 'LAN')+'</text>');
     list.forEach(function(d){
       var tip = 'LAN (Kabel) – ' + linkName(d.id) + (d.up ? '' : ' (Port ohne Link)') +
-        (d.via.length ? '\nPort ' + d.via.join(', ') : '') + (d.mbit != null ? '\n' + fmt(d.mbit) + ' Mbit/s' : '') +
+        (d.via.length ? '\nPort ' + d.via.join(', ') : '') + (d.mbit != null ? '\n' + fmtMbit(d.mbit) : '') +
         (d.peers.length ? '\nerreicht per Kabel: ' + d.peers.join(', ') : '');
-      var path = d.bx === d.x ? 'M '+fmt(d.x)+' '+fmt(d.y)+' V '+fmt(busY)
-        : 'M '+fmt(d.x)+' '+fmt(d.y)+' L '+fmt(d.bx)+' '+fmt(d.y + 12)+' V '+fmt(busY);
-      lines.push('<path d="'+path+'" fill="none" stroke="'+col+'" stroke-width="'+fmt(linkWidth(d.mbit))+'" '+
-        'stroke-linecap="round" opacity="0.8"'+(d.up ? '' : ' stroke-dasharray="6,5"')+'><title>'+escapeHtml(tip)+'</title></path>');
+      var l = d.bx - d.x;
+      lines.push('<path d="M '+fmt(d.x)+' '+fmt(d.y)+' L '+fmt(d.bx)+' '+fmt(d.y + l)+' V '+fmt(busY)+'" fill="none" stroke="'+col+'" '+
+        'stroke-width="'+fmt(linkWidth(d.mbit))+'" stroke-linejoin="round" stroke-linecap="round" opacity="0.8"'+
+        (d.up ? '' : ' stroke-dasharray="6,5"')+'><title>'+escapeHtml(tip)+'</title></path>');
       lines.push('<circle cx="'+fmt(d.bx)+'" cy="'+fmt(busY)+'" r="2.5" fill="'+col+'"></circle>');
+      if (d.mbit != null && d.y + l < VB_H - 60) lines.push(speedLabel(d.bx - 3, VB_H - 6, fmtMbit(d.mbit), true));
     });
     swList.forEach(function(s){
-      var tip = s.name + (s.mbit != null ? '\n' + fmt(s.mbit) + ' Mbit/s' : '') + (s.peers.length ? '\nangeschlossen: ' + s.peers.join(', ') : '');
+      var tip = s.name + (s.mbit != null ? '\n' + fmtMbit(s.mbit) : '') + (s.peers.length ? '\nangeschlossen: ' + s.peers.join(', ') : '');
       nodes.push('<rect x="'+fmt(s.x-9)+'" y="'+fmt(busY-7)+'" width="18" height="14" rx="3" fill="#2f3d46" stroke="'+col+'" stroke-width="1.5">'+
         '<title>'+escapeHtml(tip)+'</title></rect>');
       nodes.push('<text class="host-sub" x="'+fmt(s.x)+'" y="'+fmt(busY + 19)+'" text-anchor="middle">'+escapeHtml(s.name)+'</text>');
     });
     return { lines:lines, nodes:nodes };
   }
+
+  // #22: Switches mit ihren Ports in einem Streifen unter dem Lageplan. Jeder
+  // Router mit Kabel: 45° schraeg nach unten, senkrecht in den Streifen, auf
+  // eigener Spur waagerecht zum Port. Verbindungen zwischen Switches laufen
+  // auf eigenen Spuren von Port zu Port.
+  function switchParts(sws, attach, stripTop){
+    var lan = [], nodes = [], col = LINK_TYPES.lan.color;
+    var pw = SW_PORT_W, gap = SW_PORT_GAP, pad = SW_PAD;
+    var total = 16 * (sws.length - 1);
+    sws.forEach(function(s){ total += 2*pad + s.ports.length*pw + (s.ports.length - 1)*gap; });
+    var scale = Math.min(1, (VB_W - 16) / Math.max(1, total));
+    pw *= scale; gap *= scale; pad *= scale;
+    var boxes = sws.map(function(s, i){
+      var w = 2*pad + s.ports.length*pw + (s.ports.length - 1)*gap;
+      var xs = Object.keys(attach).filter(function(r){ return attach[r].switch === s.id && HOST_POS[r]; })
+        .map(function(r){ return HOST_POS[r].x; });
+      var want = typeof s.map_x === 'number' ? s.map_x
+        : (xs.length ? xs.reduce(function(a, b){ return a + b; }, 0) / xs.length : VB_W * (i + 1) / (sws.length + 1));
+      return { s:s, w:w, want:want };
+    });
+    boxes.sort(function(p, q){ return p.want - q.want; });
+    var cx = 8;
+    boxes.forEach(function(b){ b.x0 = Math.max(b.want - b.w / 2, cx); cx = b.x0 + b.w + 16; });
+    for (var bi = boxes.length - 1, lim = VB_W - 8; bi >= 0; bi--) {
+      boxes[bi].x0 = Math.min(boxes[bi].x0, lim - boxes[bi].w);
+      lim = boxes[bi].x0 - 16;
+    }
+    var boxById = {};
+    boxes.forEach(function(b){ boxById[b.s.id] = b; });
+    function portX(sid, n){
+      var b = boxById[sid];
+      return b && n >= 1 && n <= b.s.ports.length ? b.x0 + pad + (n - 1)*(pw + gap) + pw / 2 : null;
+    }
+
+    // Stichleitungen der Router: nie zwei auf derselben Senkrechten
+    var drops = [];
+    Object.keys(attach).forEach(function(rid){
+      var a = attach[rid], pos = HOST_POS[rid], px = portX(a.switch, a.port);
+      if (!pos || px == null || !ROUTER_BY_ID[rid]) return;
+      drops.push({ rid:rid, a:a, x:pos.x, y:pos.y, dir:px >= pos.x ? 1 : -1, stub:STUB_LAN, px:px });
+    });
+    for (var pass = 0; pass < 6; pass++) {
+      drops.forEach(function(d, i){
+        drops.forEach(function(o, j){
+          if (j < i && Math.abs((d.x + d.dir*d.stub) - (o.x + o.dir*o.stub)) < 7) d.stub += 8;
+        });
+      });
+    }
+    drops.forEach(function(d){
+      d.bx = d.x + d.dir*d.stub; d.by = d.y + d.stub;
+      if (Math.abs(d.bx - d.px) < 1.5) d.bx = d.px;
+      reserveAngle(d.rid, d.dir > 0 ? 45 : 135);
+    });
+
+    // Spuren: waagerechte Abschnitte duerfen sich nicht ueberlappen
+    var segs = [], seenLink = {};
+    sws.forEach(function(s){
+      s.ports.forEach(function(p){
+        if (!p.switch || !p.peer_port || !boxById[p.switch]) return;
+        var key = [s.id + ':' + p.n, p.switch + ':' + p.peer_port].sort().join('|');
+        if (seenLink[key]) return;
+        seenLink[key] = true;
+        var x1 = portX(s.id, p.n), x2 = portX(p.switch, p.peer_port);
+        if (x1 == null || x2 == null) return;
+        var peer = (sws.filter(function(o){ return o.id === p.switch; })[0] || {}).ports || [];
+        var pp = peer[p.peer_port - 1] || {};
+        segs.push({ kind:'sw', x1:Math.min(x1, x2), x2:Math.max(x1, x2), a:x1, b:x2, s:s, p:p, pp:pp });
+      });
+    });
+    drops.forEach(function(d){
+      if (d.bx !== d.px) segs.push({ kind:'drop', x1:Math.min(d.bx, d.px), x2:Math.max(d.bx, d.px), d:d });
+    });
+    var channels = [];
+    segs.forEach(function(g){
+      for (var c = 0; ; c++) {
+        channels[c] = channels[c] || [];
+        if (!channels[c].some(function(o){ return g.x1 < o.x2 + 6 && o.x1 < g.x2 + 6; })) {
+          channels[c].push(g); g.ch = c; break;
+        }
+      }
+    });
+    var swTop = stripTop + 10 + channels.length * CH_GAP + 6;
+    function chY(c){ return swTop - 8 - c * CH_GAP; }
+
+    drops.forEach(function(d){
+      var a = d.a, r = ROUTER_BY_ID[d.rid];
+      var seg = segs.filter(function(g){ return g.d === d; })[0];
+      var path = 'M '+fmt(d.x)+' '+fmt(d.y)+' L '+fmt(d.bx)+' '+fmt(d.by)+
+        (seg ? ' V '+fmt(chY(seg.ch))+' H '+fmt(d.px) : '')+' V '+fmt(swTop + 3);
+      var swName = (boxById[a.switch] || {}).s ? boxById[a.switch].s.name : a.switch;
+      var tip = 'LAN (Kabel) – ' + r.name + ' → ' + swName + ' Port ' + a.port +
+        (a.source === 'detected' ? ' (vom Switch erkannt)' : ' (eingetragen)') +
+        (a.up === false ? '\nkein Link' : '') +
+        (a.switch_mbit != null ? '\nSwitch-Port: ' + fmtMbit(a.switch_mbit) : '') +
+        (a.router_mbit != null ? '\nRouter: ' + fmtMbit(a.router_mbit) : '') +
+        (a.hint ? '\n⚠ ' + a.hint : '');
+      lan.push('<path d="'+path+'" fill="none" stroke="'+col+'" stroke-width="'+fmt(linkWidth(a.mbit))+'" '+
+        'stroke-linejoin="round" stroke-linecap="round" opacity="0.85"'+(a.up === false ? ' stroke-dasharray="6,5"' : '')+'>'+
+        '<title>'+escapeHtml(tip)+'</title></path>');
+      if (d.by < VB_H - 60) {
+        var txt = a.mbit != null ? fmtMbit(a.mbit) : (a.up === false ? 'kein Link' : '');
+        lan.push(speedLabel(d.bx - 3, VB_H - 6, (a.hint ? '⚠ ' : '') + txt, true, !!a.hint));
+      }
+    });
+    segs.forEach(function(g){
+      if (g.kind !== 'sw') return;
+      var y = chY(g.ch), mb = g.p.mbit || g.pp.mbit;
+      var up = g.p.up !== false && g.pp.up !== false;
+      var tip = 'Switch-Verbindung – ' + g.s.name + ' Port ' + g.p.n + ' ↔ ' + linkName(g.p.switch) + ' Port ' + g.p.peer_port +
+        (g.p.source === 'detected' ? ' (per LLDP erkannt)' : ' (eingetragen)') + (mb ? '\n' + fmtMbit(mb) : '') + (up ? '' : '\nkein Link');
+      lan.push('<path d="M '+fmt(g.a)+' '+fmt(swTop + 3)+' V '+fmt(y)+' H '+fmt(g.b)+' V '+fmt(swTop + 3)+'" fill="none" stroke="'+col+'" '+
+        'stroke-width="'+fmt(linkWidth(mb) + 0.5)+'" stroke-linejoin="round" opacity="0.9"'+(up ? '' : ' stroke-dasharray="6,5"')+'>'+
+        '<title>'+escapeHtml(tip)+'</title></path>');
+      if (mb) lan.push(speedLabel((g.a + g.b) / 2, y - 2, fmtMbit(mb), false));
+    });
+
+    // Switches und Ports
+    boxes.forEach(function(b){
+      var s = b.s, err = s.status === 'error';
+      var stTxt = s.method === 'none' ? 'nicht ausgelesen' : (err ? 'Fehler: ' + (s.error || '?') : 'ausgelesen per ' + s.method.toUpperCase());
+      nodes.push('<rect x="'+fmt(b.x0)+'" y="'+fmt(swTop)+'" width="'+fmt(b.w)+'" height="'+SW_BOX_H+'" rx="4" fill="#2f3d46" '+
+        'stroke="'+(err ? 'var(--critical)' : col)+'" stroke-width="1.2"><title>'+escapeHtml(s.name + (s.model ? ' · ' + s.model : '') +
+        (s.fw ? ' · Firmware ' + s.fw : '') + '\n' + stTxt)+'</title></rect>');
+      nodes.push('<text class="sw-name" x="'+fmt(b.x0 + pad)+'" y="'+fmt(swTop + SW_BOX_H - 6)+'">'+escapeHtml(s.name)+
+        (err ? ' ⚠' : '')+'</text>');
+      s.ports.forEach(function(p){
+        var px = portX(s.id, p.n), x = px - pw / 2;
+        var who = p.router ? linkName(p.router) : (p.switch ? linkName(p.switch) + (p.peer_port ? ' Port ' + p.peer_port : '') : (p.label || ''));
+        var tip = s.name + ' · Port ' + p.n + (who ? ' · ' + who : '') +
+          (p.up == null ? '\nStatus unbekannt' : (p.up ? '\nLink ' + (p.mbit ? fmtMbit(p.mbit) : 'oben') : '\nkein Link')) +
+          (p.rx != null ? '\nempfangen ' + fmtBytes(p.rx) + ' · gesendet ' + fmtBytes(p.tx) : '') +
+          (p.errors ? '\nFehler: ' + p.errors : '') + (p.macs != null ? '\nGeräte am Port: ' + p.macs : '');
+        nodes.push('<rect x="'+fmt(x)+'" y="'+fmt(swTop + 4)+'" width="'+fmt(pw)+'" height="14" rx="2" fill="'+portColor(p)+'" '+
+          'stroke="#0d1317" stroke-width="0.8"><title>'+escapeHtml(tip)+'</title></rect>');
+        if (pw >= 11) nodes.push('<text class="sw-port-n" x="'+fmt(px)+'" y="'+fmt(swTop + 14.5)+'" text-anchor="middle">'+p.n+'</text>');
+        if (p.up && p.mbit) nodes.push('<text class="sw-port-sub" x="'+fmt(px)+'" y="'+fmt(swTop + SW_BOX_H + 11)+'" text-anchor="middle">'+shortMbit(p.mbit)+'</text>');
+        if (p.label && !p.router && !p.switch) {
+          var lbl = p.label.length > 9 ? p.label.slice(0, 8) + '…' : p.label;
+          nodes.push('<text class="sw-port-sub" x="'+fmt(px)+'" y="'+fmt(swTop + SW_BOX_H + 22)+'" text-anchor="middle"><title>'+
+            escapeHtml(p.label)+'</title>'+escapeHtml(lbl)+'</text>');
+        }
+      });
+    });
+    return { lan:lan, nodes:nodes, bottom:swTop + SW_BOX_H + 28 };
+  }
+  function fmtBytes(n){
+    if (n == null) return '?';
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (Math.round(n * 10) / 10).toString().replace('.', ',') + ' ' + u[i];
+  }
+
   function linkParts(){
-    if (!showLinks || !lastLinks || !lastLinks.edges) return { lines:[], nodes:[], bus:false };
-    var lines = [], nodes = [], pairCount = {};
-    lastLinks.edges.forEach(function(e){
-      if (e.type === 'lan') return;   // #21: als Sammelschiene unten (lanBusParts)
+    reservedAngles = {};
+    if (!showLinks || !lastLinks) return { lan:[], lines:[], nodes:[], height:0 };
+    var edges = lastLinks.edges || [];
+    var lan = [], lines = [], nodes = [], stubCount = {};
+    var sws = lastLinks.switches || [];
+    var attach = lastLinks.attach || {};
+    var stripTop = VB_H + 6, bottom = VB_H;
+    // LAN zuerst (belegt die Diagonalen nach unten): Router mit Kabel, aber
+    // ohne bekannten Switch-Port -> Sammelschiene oben im Streifen
+    var busY = stripTop + 10;
+    var bus = lanBusParts(edges, sws.length ? busY : VB_H + 23, sws.length ? attach : null, sws.length ? 'LAN – Port unbekannt' : null);
+    if (bus) {
+      lan = lan.concat(bus.lines); nodes = nodes.concat(bus.nodes);
+      bottom = sws.length ? busY + 16 : VB_H + 46;
+    }
+    if (sws.length) {
+      var sp = switchParts(sws, attach, bus ? busY + 16 : stripTop);
+      lan = lan.concat(sp.lan); nodes = nodes.concat(sp.nodes);
+      bottom = sp.bottom;
+    }
+    // Funk: 45° schraeg zum Gegenueber - nach oben, ausser es liegt deutlich
+    // tiefer und die Diagonale nach unten ist nicht schon vom LAN belegt
+    function meshDir(id, sx, dy){
+      var sy = dy > 40 ? 1 : -1;
+      var ang = sx > 0 ? (sy > 0 ? 45 : -45) : (sy > 0 ? 135 : -135);
+      if (sy > 0 && (reservedAngles[id] || []).indexOf(ang) >= 0) { sy = -1; ang = sx > 0 ? -45 : -135; }
+      var k = id + '|' + ang;
+      var st = STUB_MESH + STUB_STEP * ((stubCount[k] = (stubCount[k] || 0) + 1) - 1);
+      return { sx:sx, sy:sy, ang:ang, st:st };
+    }
+    edges.forEach(function(e){
+      if (e.type === 'lan') return;   // LAN: Switch-Streifen bzw. Sammelschiene unten
       var a = linkNodePos(e.a), b = linkNodePos(e.b);
       if (!a || !b) return;
-      var key = [e.a, e.b].sort().join('|');
-      var k = pairCount[key] = (pairCount[key] || 0) + 1;
-      var dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx*dx + dy*dy) || 1;
-      var off = (k - 1) * 6 * (k % 2 ? 1 : -1);          // parallele Linien je Art
-      var ox = -dy / d * off, oy = dx / d * off;
+      var sa = b.x >= a.x ? 1 : -1;
+      var da = meshDir(e.a, sa, b.y - a.y), db = meshDir(e.b, -sa, a.y - b.y);
+      reserveAngle(e.a, da.ang);
+      reserveAngle(e.b, db.ang);
+      var A = { x:a.x + da.sx*da.st, y:a.y + da.sy*da.st }, B = { x:b.x + db.sx*db.st, y:b.y + db.sy*db.st };
+      var pts = [a].concat(octiPath(A, B), [b]);
       var t = LINK_TYPES[e.type] || LINK_TYPES.lan;
+      var spd = edgeSpeed(e);
+      var rates = e.rates ? Object.keys(e.rates).map(function(k){
+        return linkName(k) + ' → ' + linkName(k === e.a ? e.b : e.a) + ': ' + fmtMbit(e.rates[k]);
+      }) : [];
       var tip = t.label + (e.used ? '' : ' (möglicher Weg)') + '\n' + linkName(e.a) + ' – ' + linkName(e.b) +
         (e.via && e.via.length ? '\nüber ' + e.via.join(', ') : '') +
-        (e.mbit != null ? '\n' + fmt(e.mbit) + ' Mbit/s' : '') + (e.signal != null ? ' · Signal ' + e.signal + ' dBm' : '');
-      lines.push('<line x1="'+fmt(a.x+ox)+'" y1="'+fmt(a.y+oy)+'" x2="'+fmt(b.x+ox)+'" y2="'+fmt(b.y+oy)+'" stroke="'+t.color+'" '+
-        'stroke-width="'+fmt(linkWidth(e.mbit))+'" stroke-linecap="round" opacity="0.8"'+(e.used ? '' : ' stroke-dasharray="6,5"')+'>'+
-        '<title>'+escapeHtml(tip)+'</title></line>');
+        (rates.length ? '\n' + rates.join('\n') : (e.mbit != null ? '\n' + fmtMbit(e.mbit) : '')) +
+        (rates.length && e.mbit != null && e.type === 'bat-wifi' ? '\nbatman-Durchsatz: ' + fmtMbit(e.mbit) : '') +
+        (e.signal != null ? '\nSignal ' + e.signal + ' dBm' : '');
+      lines.push('<path d="'+pathD(pts)+'" fill="none" stroke="'+t.color+'" stroke-width="'+fmt(linkWidth(spd))+'" '+
+        'stroke-linejoin="round" stroke-linecap="round" opacity="0.85"'+(e.used ? '' : ' stroke-dasharray="6,5"')+'>'+
+        '<title>'+escapeHtml(tip)+'</title></path>');
+      if (spd != null) {
+        var mid = longestMid(pts);
+        nodes.push(speedLabel(mid.x, mid.y - 4, fmtMbit(spd) + (e.band ? ' · ' + String(e.band).replace('g', ' GHz').replace('2 GHz', '2,4 GHz') : ''), false));
+      }
     });
-    var bus = lanBusParts(lastLinks.edges);
-    if (bus) { lines = bus.lines.concat(lines); nodes = nodes.concat(bus.nodes); }
-    // Kartenpunkte, die nicht auf der LAN-Schiene sitzen (z. B. ein Switch
-    // ohne erkannte Kabelverbindung) - der gedachte Punkt "LAN/Switch" nie
+
+    // Kartenpunkte, die nicht auf der LAN-Schiene sitzen - der gedachte Punkt "LAN/Switch" nie
     var seenNodes = {};
     (lastLinks.nodes || []).concat(MAP_NODES).forEach(function(n){
       if (seenNodes[n.id] || typeof n.map_x !== 'number' || n.implicit) return;
       seenNodes[n.id] = true;
-      var onBus = lastLinks.edges.some(function(e){ return e.type === 'lan' && (e.a === n.id || e.b === n.id); });
+      var onBus = !sws.length && edges.some(function(e){ return e.type === 'lan' && (e.a === n.id || e.b === n.id); });
       if (onBus) return;
       nodes.push('<rect x="'+fmt(n.map_x-9)+'" y="'+fmt(n.map_y-7)+'" width="18" height="14" rx="3" fill="#2f3d46" stroke="#9db0b8" stroke-width="1.5">'+
         '<title>'+escapeHtml(n.name || n.id)+'</title></rect>');
       nodes.push('<text class="host-sub" x="'+fmt(n.map_x)+'" y="'+fmt(n.map_y+22)+'" text-anchor="middle">'+escapeHtml(n.name || n.id)+'</text>');
     });
-    return { lines:lines, nodes:nodes, bus:!!bus };
+    return { lan:lan, lines:lines, nodes:nodes, height:Math.max(0, bottom - VB_H) };
   }
   function renderLinkLegend(){
     var el = document.getElementById('linkLegend');
     if (!el) return;
-    if (!lastLinks || !lastLinks.enabled) { el.innerHTML = ''; return; }
+    if (!lastLinks || (!lastLinks.enabled && !(lastLinks.switches || []).length)) { el.innerHTML = ''; return; }
     var types = {};
     (lastLinks.edges || []).forEach(function(e){ types[e.type] = true; });
+    if (Object.keys(lastLinks.attach || {}).length) types.lan = true;
     var items = Object.keys(LINK_TYPES).filter(function(k){ return types[k]; }).map(function(k){
       return '<span class="legend-item"><span class="link-swatch" style="border-top-color:'+LINK_TYPES[k].color+'"></span>'+LINK_TYPES[k].label+'</span>';
     });
-    if (items.length) items.push('<span class="legend-item"><span class="link-swatch dashed" style="border-top-color:var(--text-secondary)"></span>möglicher Weg</span>');
+    if (items.length) items.push('<span class="legend-item"><span class="link-swatch dashed" style="border-top-color:var(--text-secondary)"></span>möglicher Weg / kein Link</span>');
+    var sws = lastLinks.switches || [];
+    if (sws.length) {
+      if (!types.lan) items.push('<span class="legend-item"><span class="link-swatch" style="border-top-color:'+LINK_TYPES.lan.color+'"></span>'+LINK_TYPES.lan.label+'</span>');
+      [['#5cc17e', '1 Gbit/s+'], ['#e8c33d', '100 Mbit/s'], ['#e8853d', '10 Mbit/s'], ['#3a4850', 'kein Link'], ['#26323a', 'unbekannt']].forEach(function(c){
+        items.push('<span class="legend-item"><span class="port-swatch" style="background:'+c[0]+'"></span>Port '+c[1]+'</span>');
+      });
+    }
+    var hints = (lastLinks.hints || []).slice();
+    sws.forEach(function(s){ if (s.status === 'error') hints.push(s.name + ': ' + (s.error || 'nicht erreichbar')); });
+    if (hints.length) items.push('<div class="link-hints">'+hints.map(function(h){ return '⚠ ' + escapeHtml(h); }).join('<br>')+'</div>');
     el.innerHTML = '<label class="link-toggle"><input type="checkbox" id="linkToggle"'+(showLinks ? ' checked' : '')+'> Verbindungen</label>' +
       (items.length ? items.join('') : '<span class="legend-item">noch keine Verbindungen erkannt</span>');
     var cb = document.getElementById('linkToggle');
@@ -869,8 +1140,8 @@
     var bgParts = [], reachParts = [], dotParts = [], hostParts = [];
     var lp = linkParts();
     renderLinkLegend();
-    // #21: Streifen fuer die LAN-Sammelschiene unter dem Lageplan
-    if (mapSvg) mapSvg.setAttribute('viewBox', '0 0 '+VB_W+' '+(VB_H + (lp.bus ? LAN_STRIP : 0)));
+    // #21/#22: Streifen fuer LAN-Schiene bzw. Switches unter dem Lageplan
+    if (mapSvg) mapSvg.setAttribute('viewBox', '0 0 '+VB_W+' '+fmt(VB_H + lp.height));
     var dotPos = {};
 
     ROUTERS.forEach(function(r){
@@ -903,7 +1174,7 @@
       macs.forEach(function(mac, i){
         var client = data.flat[mac];
         var defaultAngle = n <= 1 ? -90 : (-90 + i * (360 / n));
-        var ang = blendAngleTowardOthers(defaultAngle, cx, cy, r.id, mac);
+        var ang = avoidReserved(r.id, blendAngleTowardOthers(defaultAngle, cx, cy, r.id, mac));
         var rad = radiusForSignal(client.signal);
         var p = pointAt(cx, cy, rad, ang);
         dotPos[mac] = p;
@@ -959,7 +1230,8 @@
       });
     });
 
-    staticGroup.innerHTML = bgParts.concat(lp.lines, lp.nodes, reachParts, dotParts, hostParts).join('');
+    // LAN ganz hinten (#22), darueber Clients, Mesh, Beschriftungen, Punkte
+    staticGroup.innerHTML = lp.lan.concat(bgParts, lp.lines, lp.nodes, reachParts, dotParts, hostParts).join('');
     staticGroup.querySelectorAll('[data-mac]').forEach(function(el){
       el.addEventListener('click', function(){ showClientDetail(el.getAttribute('data-mac')); });
     });
@@ -1880,7 +2152,7 @@
   }
 
   // ---- Version ------------------------------------------------------------
-  var APP_VERSION = '3.5'; // MESH_ROAMING_VERSION
+  var APP_VERSION = '3.6'; // MESH_ROAMING_VERSION
   function showVersion(serverVersion){
     var el = document.getElementById('appVersion');
     var text = 'Version ' + APP_VERSION;

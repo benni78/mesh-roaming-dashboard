@@ -29,7 +29,7 @@ Copyright Benjamin Johann (mesh-roaming-dashboard)
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 
-__version__ = "3.5"  # MESH_ROAMING_VERSION
+__version__ = "3.6"  # MESH_ROAMING_VERSION
 
 import argparse
 import json
@@ -142,6 +142,42 @@ def build_config(sections):
         map_nodes.append({"id": nid, "name": _str(o, "name", nid), "map_x": _int(o, "map_x", 0),
                           "map_y": _int(o, "map_y", 0), "type": _str(o, "type", "switch")})
 
+    # Switches (#22): "config switch"
+    switches = []
+    for s in sections:
+        if s["type"] != "switch":
+            continue
+        o = s["options"]
+        sid = _str(o, "id", s.get("name") or "")
+        if not sid or _bool(o, "disabled", False):
+            continue
+        labels = {}
+        for item in s["lists"].get("port_label", []):
+            port, _, text = item.strip().partition(" ")
+            if port.isdigit() and text.strip():
+                labels[port] = text.strip()
+        links = []
+        for item in s["lists"].get("link", []):
+            port, _, peer = item.strip().partition(" ")
+            peer_id, _, peer_port = peer.strip().partition(":")
+            if port.isdigit() and peer_id:
+                links.append({"port": int(port), "switch": peer_id,
+                              "peer_port": int(peer_port) if peer_port.isdigit() else None})
+        map_x = _str(o, "map_x", "")
+        switches.append({
+            "id": sid,
+            "name": _str(o, "name", sid),
+            "model": _str(o, "model", "") or None,
+            "ports": _int(o, "ports", 8),
+            "map_x": int(map_x) if map_x.isdigit() else None,
+            "method": _str(o, "method", "none"),
+            "ip": _str(o, "ip", "") or None,
+            "snmp_community": _str(o, "snmp_community", "") or "public",
+            "snmp_version": _str(o, "snmp_version", "2c"),
+            "port_labels": labels,
+            "links": links,
+        })
+
     routers = []
     for s in sections:
         if s["type"] != "router":
@@ -164,6 +200,9 @@ def build_config(sections):
         }
         if _bool(o, "local", False):
             entry["local"] = True
+        if _str(o, "switch", "") and _int(o, "switch_port", 0) > 0:
+            entry["switch"] = _str(o, "switch", "")
+            entry["switch_port"] = _int(o, "switch_port", 0)
         if _bool(o, "disabled", False):
             continue
         routers.append(entry)
@@ -236,12 +275,14 @@ def build_config(sections):
         },
         "links": {
             "interval_sec": _int(g, "links_interval_sec", 30),
+            "switch_interval_sec": _int(g, "switch_interval_sec", 60),
         },
         "plan": {
             "avoid_dfs": _bool(g, "plan_avoid_dfs", False),
             "avoid_unii3": _bool(g, "plan_avoid_unii3", True),
         },
         "map_nodes": map_nodes,
+        "switches": switches,
         "routers": routers,
         "mqtt": {
             "broker": mqtt_broker,
@@ -280,7 +321,8 @@ def main(argv=None):
     if out_dir and not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
     tmp_path = args.out + ".tmp"
-    # 0600: die config.json kann das MQTT- und das Dashboard-Passwort enthalten.
+    # 0600: die config.json kann das MQTT- und das Dashboard-Passwort sowie
+    # SNMP-Communities enthalten.
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

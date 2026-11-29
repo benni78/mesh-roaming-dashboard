@@ -227,14 +227,60 @@ je Router ab (nur Rolle „Access Point“):
   (Signal, Rate), blau.
 - **LAN:** Aus der Weiterleitungstabelle der Bridge
   (`/sys/class/net/<br>/brforward`) ergibt sich, welche anderen Router hinter
-  welchem Kabel-Port erreichbar sind; grau. **Seit 3.4** laufen alle
-  LAN-Verbindungen auf einer gemeinsamen Linie in einem Streifen **unter dem
-  Lageplan** zusammen (Sammelschiene): jeder Router mit Kabelverbindung
-  bekommt eine senkrechte Stichleitung nach unten – so kreuzen sich Kabel-
-  und Funkverbindungen nicht mehr. Gestrichelt = Port ohne Link; Tooltip mit
-  Port, Linkgeschwindigkeit und den per Kabel erreichten Routern. Ein
-  Kartenpunkt „Switch“ (LuCI: Router → Weitere Kartenpunkte; `config.json`:
-  `map_nodes`) sitzt an seiner horizontalen Position auf der Linie.
+  welchem Kabel-Port erreichbar sind; grau.
+
+**Linienführung (seit 3.6):** Alle Verbindungen verlassen den Router im
+**45°-Winkel** und laufen dann waagerecht, senkrecht oder diagonal weiter.
+LAN geht schräg nach unten, Funk schräg nach oben (oder nach unten, wenn das
+Gegenüber deutlich tiefer liegt und die Diagonale frei ist). Client-Linien
+meiden diese Richtungen, damit nichts aufeinanderliegt. LAN liegt **hinter**
+allen anderen Linien und Clients. An jeder Verbindung steht die
+**Linkgeschwindigkeit**: bei Funk die kleinere der beiden Senderaten
+(Tooltip: beide Richtungen, bei batman zusätzlich der Durchsatz), bei LAN die
+Geschwindigkeit des Switch-Ports bzw. des Router-Ports.
+
+### Switches
+
+Switches (LuCI: Seite **Switches**; `config.json`: `switches`) erscheinen mit
+ihren Ports in einem Streifen **unter dem Lageplan**. Jeder Router mit Kabel
+läuft dort auf einer eigenen Spur zu seinem Port, Verbindungen zwischen
+Switches laufen von Port zu Port – nichts überlappt. Portfarbe: grün = 1
+Gbit/s oder mehr, gelb = 100 Mbit/s, orange = 10 Mbit/s, grau = kein Link,
+dunkel = unbekannt. Tooltip am Port: Gegenstelle, Geschwindigkeit,
+Datenmenge, Fehler.
+
+- **Je Switch:** Name, Modell, Anzahl Ports (1–64), Position (leer =
+  automatisch unter den angeschlossenen Routern), Beschriftung je Port für
+  andere Geräte (`1 Internet`, `4 NAS`) und Verbindungen zu anderen Switches
+  (`8 switch-buero:1`).
+- **Je Router** (LuCI: Router → Bearbeiten): „Kabel zum Switch“ und „Port am
+  Switch“. Ohne Eintrag wird der Port per SNMP erkannt (s. u.); Router mit
+  Kabel, aber unbekanntem Port, hängen an einer Linie „LAN – Port unbekannt“.
+- **Auslesen**, falls der Switch es anbietet (alle
+  `links.switch_interval_sec` Sekunden, Standard 60):
+  - **UDP (NSDP)** – Netgear-„Plus“-Switches wie GS305E/GS308E (bis v3):
+    Link, Geschwindigkeit und Zähler je Port, ohne Passwort. Der Switch muss
+    im selben Netz liegen wie der Dienst (Broadcast). Beim **GS308Ev4** hat
+    Netgear NSDP ab Firmware 1.0.1.3 entfernt; SNMP hat er nicht – dort
+    „nicht auslesen“ wählen.
+  - **SNMP v1/v2c** – alle Switches mit SNMP: IF-MIB (Link, Geschwindigkeit,
+    Zähler), **MAC-Tabelle** (BRIDGE-/Q-BRIDGE-MIB: welcher Router an
+    welchem Port hängt – automatisch, ohne Eintrag) und **LLDP** (welcher
+    Switch an welchem Port eines anderen hängt). SNMPv3 wird nicht
+    unterstützt.
+  - **nicht auslesen** – Belegung nur aus den Einträgen, Geschwindigkeit
+    vom Router.
+- **Eintrag vor Erkennung:** Meldet der Switch etwas anderes als eingetragen
+  (Router an anderem Port, abweichende Geschwindigkeit Router ↔
+  Switch-Port), erscheint ein **Hinweis** unter der Karte; überschrieben wird
+  nichts.
+- **Switch prüfen:** Im Bearbeiten-Dialog fragt der Knopf „Jetzt prüfen“ den
+  Switch einmal per NSDP und SNMP ab und zeigt, was er liefert.
+- **Datenschutz:** Aus der MAC-Tabelle behält der Dienst nur die Zuordnung
+  der eigenen Router und die Anzahl der Geräte je Port. SNMP-Community und
+  IP-Adressen der Switches gehen nicht an die Dashboard-Seite.
+- Bisherige Kartenpunkte vom Typ „Switch“ werden beim Update auf 3.6 in
+  Switches mit 8 Ports umgewandelt („nicht auslesen“).
 
 Linienstärke = Durchsatz bzw. Linkgeschwindigkeit. Die Linien lassen sich
 unter der Karte ausblenden. Benötigt keine Zusatzpakete auf den Routern
@@ -268,7 +314,8 @@ Mit gesetztem `mqtt.broker` sendet der Dienst alle
 | `<base>/<router>/scan/<band>/networks` | WLAN-Scan dieses Routers: Anzahl Netze je Kanal als JSON `{"Kanal": [eigene, fremde]}`, z. B. `{"1":[1,3],…}` |
 | `<base>/<router>/plan/<band>/channel` | Kanalplan: empfohlener Kanal bzw. Block, z. B. `6` oder `36-48` |
 | `<base>/<router>/plan/<band>/change` | Kanalplan: `1` = Wechsel empfohlen, `0` = beibehalten |
-| `<base>/<router>/link/<gegenstelle>/<art>` | Verbindung: Durchsatz bzw. Linkgeschwindigkeit in Mbit/s (`lan`, `bat-wifi`, `bat-lan`, `mesh`) |
+| `<base>/<router>/link/<gegenstelle>/<art>` | Verbindung: Durchsatz bzw. Linkgeschwindigkeit in Mbit/s (`lan`, `bat-wifi`, `bat-lan`, `mesh`); Gegenstelle kann auch ein Switch sein (`lan`) |
+| `<base>/switch/<switch>/<port>/mbit` | Linkgeschwindigkeit des Switch-Ports in Mbit/s, `0` = kein Link (nur ausgelesene Switches) |
 
 `<band>` ist `2g`, `5g` oder `6g`. Hat ein Router zwei Funkkarten im
 selben Band, steht dort stattdessen der Name der Funkkarte (`phy0`,
@@ -507,24 +554,24 @@ aktuellen Version (Architektur `all`, laufen auf jedem Target):
 
 | Datei | für |
 |---|---|
-| `mesh-roaming_3.5-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
-| `luci-app-mesh-roaming_3.5-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
-| `mesh-roaming_3.5-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
-| `luci-app-mesh-roaming_3.5-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
+| `mesh-roaming_3.6-r1_all.apk` | Dienst, OpenWrt 25.12+ (`apk`) |
+| `luci-app-mesh-roaming_3.6-r1_all.apk` | LuCI-Oberfläche, OpenWrt 25.12+ (`apk`) |
+| `mesh-roaming_3.6-r1_all.ipk` | Dienst, OpenWrt bis 24.10 (`opkg`) |
+| `luci-app-mesh-roaming_3.6-r1_all.ipk` | LuCI-Oberfläche, OpenWrt bis 24.10 (`opkg`) |
 
 ```sh
 # auf dem PC: Pakete auf den Router kopieren (-O: Dropbear hat kein SFTP)
-scp -O packages/*_3.5-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
+scp -O packages/*_3.6-r1_all.apk packages/SHA256SUMS root@<router-ip>:/tmp/
 
 # auf dem Router (apk, OpenWrt 25.12+)
 cd /tmp
 grep apk SHA256SUMS | sha256sum -c -   # optional: Pakete unbeschädigt?
 apk update
-apk add --allow-untrusted ./mesh-roaming_3.5-r1_all.apk ./luci-app-mesh-roaming_3.5-r1_all.apk
+apk add --allow-untrusted ./mesh-roaming_3.6-r1_all.apk ./luci-app-mesh-roaming_3.6-r1_all.apk
 
 # bzw. auf dem Router (opkg, bis OpenWrt 24.10)
 opkg update
-opkg install ./mesh-roaming_3.5-r1_all.ipk ./luci-app-mesh-roaming_3.5-r1_all.ipk
+opkg install ./mesh-roaming_3.6-r1_all.ipk ./luci-app-mesh-roaming_3.6-r1_all.ipk
 ```
 
 Abhängigkeiten (`python3`, `python3-sqlite3`, `openssh-client-utils`,
@@ -635,7 +682,7 @@ PolyForm Noncommercial) und eigenen
 |---|---|---|
 | Dienst `mesh_roaming_pi.py`, Live-Seite, `mesh-roaming-uci2json`, `mesh-roaming-status`, LuCI-Seiten, systemd-Unit, Build-Skripte | 3.5 | `--version`, Kopfzeile der Live-Seite, Seitentitel in LuCI, `/config.json` |
 | Raspberry-Pi-Variante (`src/`, `systemd/`) | 3.5 | `python3 /opt/mesh-roaming/mesh_roaming_pi.py --version`, Kopfzeile der Live-Seite |
-| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.5-r1 | `apk info -v` bzw. `opkg list-installed` |
+| OpenWrt-Pakete `mesh-roaming`, `luci-app-mesh-roaming` | 3.6-r1 | `apk info -v` bzw. `opkg list-installed` |
 | WLAN-Analyzer | 1.2.0 | Titelleiste, *Info*, `--version`, Dateieigenschaften der EXE |
 
 Änderungen je Version: [`CHANGELOG.md`](CHANGELOG.md). Alle Versionsangaben
